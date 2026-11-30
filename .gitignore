@@ -3,3 +3,5 @@ __pycache__/
 data.json
 .venv/
 .env
+data.json.migrated
+.pytest_cache/

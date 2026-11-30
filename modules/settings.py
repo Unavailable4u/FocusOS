@@ -624,9 +624,25 @@ def _build_backup_restore_section(page: ft.Page) -> ft.Container:
                 ft.Text("Backup & Restore", size=16, weight=ft.FontWeight.W_600),
                 ft.Text(
                     "Save a copy of your data.json, or replace it with a previously "
-                    "saved backup.",
+                    "saved backup. FocusOS also keeps a daily backup of the last "
+                    f"{dm.SNAPSHOT_KEEP} days and restores it automatically if "
+                    "the data file is ever damaged.",
                     size=13,
                     color="grey600",
+                ),
+                ft.Row(
+                    [
+                        ft.Icon(ft.Icons.FOLDER_ROUNDED, size=16, color="grey500"),
+                        ft.Text(dm.get_data_dir(), size=12, color="grey400",
+                                selectable=True, expand=True),
+                        ft.TextButton(
+                            "Open folder",
+                            icon=ft.Icons.OPEN_IN_NEW_ROUNDED,
+                            on_click=lambda e: dm.open_data_folder(),
+                        ),
+                    ],
+                    spacing=6,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
                 ft.Row(
                     [

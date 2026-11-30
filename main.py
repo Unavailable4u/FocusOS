@@ -394,10 +394,40 @@ def main(page: ft.Page):
         except Exception:
             pass
 
+    # ── Data recovery / migration notice (fix 01) ─────────────────────────────
+    # data_manager never overwrites a damaged data.json; it restores the newest
+    # backup and leaves a message here. Checked every second so a recovery that
+    # happens mid-session is reported too.
+    def show_recovery_notice_if_any():
+        notice = dm.pop_recovery_notice()
+        if not notice:
+            return
+
+        def _close(e):
+            page.pop_dialog()
+
+        def _open_folder(e):
+            dm.open_data_folder()
+
+        page.show_dialog(ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Your data is safe"),
+            content=ft.Text(notice, size=13, selectable=True),
+            actions=[
+                ft.TextButton("Open data folder", on_click=_open_folder),
+                ft.FilledButton("OK", on_click=_close),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        ))
+
     async def _poll_mini_timer():
         while True:
             await asyncio.sleep(1)
             refresh_mini_timer()
+            try:
+                show_recovery_notice_if_any()
+            except Exception:
+                traceback.print_exc()
 
     page.run_task(_poll_mini_timer)
     # ── End mini-timer overlay ────────────────────────────────────────────────

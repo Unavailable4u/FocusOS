@@ -1,82 +1,375 @@
-import json
-import os
+r"""
+data_manager.py
+---------------
+Single persistence layer for FocusOS.
+
+Storage guarantees (fix 01 - safe storage):
+  * Data lives in a fixed per-user folder, never the current directory:
+      Windows  %APPDATA%\FocusOS\data.json
+      macOS    ~/Library/Application Support/FocusOS/data.json
+      Linux    $XDG_DATA_HOME/focusos/data.json  (~/.local/share/focusos)
+    Override with the FOCUSOS_DATA_DIR environment variable.
+  * Every save is atomic: write a temp file, fsync, then os.replace().
+    A crash mid-save leaves the previous file intact.
+  * The previous good file is kept as data.json.bak, and one snapshot per
+    day is kept in backups/ (newest SNAPSHOT_KEEP days).
+  * A corrupt or empty data.json is never overwritten with defaults. It is
+    copied aside as data.corrupt-<timestamp>.json and the newest readable
+    backup is restored. pop_recovery_notice() tells the UI what happened.
+  * A legacy data.json sitting next to the app (or in the launch folder)
+    is migrated into the data folder on first run.
+"""
+
 import csv
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
 from datetime import datetime
 
+log = logging.getLogger("focusos.data")
 
-DATA_FILE = "data.json"
+APP_NAME = "FocusOS"
+_PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
+_LEGACY_FILENAME = "data.json"
 
-
-# ── Badge definitions ─────────────────────────────────────────────────────────
-
-BADGE_DEFINITIONS = {
-    "first_focus":        {"label": "First Focus",        "icon": "🎯", "desc": "Complete your first focus session"},
-    "streak_3":           {"label": "3-Day Streak",        "icon": "🔥", "desc": "3 consecutive days of focus"},
-    "streak_7":           {"label": "Week Warrior",        "icon": "⚡", "desc": "7-day focus streak"},
-    "streak_30":          {"label": "Iron Discipline",     "icon": "💎", "desc": "30-day focus streak"},
-    "tasks_10":           {"label": "Task Crusher",        "icon": "✅", "desc": "Complete 10 tasks"},
-    "tasks_50":           {"label": "Productivity Master", "icon": "🏆", "desc": "Complete 50 tasks"},
-    "budget_month":       {"label": "Budget Hero",         "icon": "💰", "desc": "Stay under budget for a full month"},
-    "focus_10h":          {"label": "Deep Worker",         "icon": "🧠", "desc": "Log 10 total hours of focus"},
-    "focus_100h":         {"label": "Century Club",        "icon": "🌟", "desc": "Log 100 total hours of focus"},
-    "expense_logged_10":  {"label": "Accountant",          "icon": "📊", "desc": "Log 10 expenses"},
-}
+SNAPSHOT_KEEP = 14          # daily snapshots kept in backups/
+_IO_RETRIES = 5             # Windows: AV / OneDrive can briefly lock files
 
 
-def load_data():
-    if not os.path.exists(DATA_FILE):
-        return {
-            "tasks": [], "expenses": [],
-            "categories": ["Study", "Food", "Transport", "Other"],
-            "focus_logs": [], "hourly_focus": {},
-            "hourly_task_distribution": {},
-            "budgets": {}, "settings": {}, "goals": {},
-            "journal": [], "pomodoro_notes": []
-        }
+def _default_data_dir() -> str:
+    override = os.environ.get("FOCUSOS_DATA_DIR", "").strip()
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    if os.name == "nt":
+        base = os.environ.get("APPDATA") or os.path.expanduser(r"~\AppData\Roaming")
+        return os.path.join(base, APP_NAME)
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Application Support/" + APP_NAME)
+    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return os.path.join(base, "focusos")
 
+
+DATA_FILE = os.path.join(_default_data_dir(), "data.json")
+
+_lock = threading.RLock()
+_legacy_checked = False
+_recovery_notice: str | None = None
+
+
+# ── Paths ─────────────────────────────────────────────────────────────────────
+
+def get_data_dir() -> str:
+    """Folder that holds data.json, its .bak and the daily backups/."""
+    return os.path.dirname(DATA_FILE)
+
+
+def set_data_dir(path: str) -> None:
+    """Point the data layer at another folder (tests, portable installs)."""
+    global DATA_FILE, _legacy_checked
+    with _lock:
+        DATA_FILE = os.path.join(os.path.abspath(path), "data.json")
+        _legacy_checked = False
+
+
+def _backup_path() -> str:
+    return DATA_FILE + ".bak"
+
+
+def _snapshot_dir() -> str:
+    return os.path.join(get_data_dir(), "backups")
+
+
+def open_data_folder() -> bool:
+    """Opens the data folder in the OS file manager. Returns False on failure."""
+    folder = get_data_dir()
     try:
-        with open(DATA_FILE, "r", encoding="utf-8") as f:
-            content = f.read().strip()
-            if not content:
-                return {
-                    "tasks": [], "expenses": [],
-                    "categories": ["Study", "Food", "Transport", "Other"],
-                    "focus_logs": [], "hourly_focus": {},
-                    "hourly_task_distribution": {},
-                    "budgets": {}, "settings": {}, "goals": {},
-                    "journal": [], "pomodoro_notes": []
-                }
-
-            data = json.loads(content)
-
-            if "tasks"                    not in data: data["tasks"]                    = []
-            if "expenses"                 not in data: data["expenses"]                 = []
-            if "categories"               not in data: data["categories"]               = ["Study", "Food", "Transport", "Other"]
-            if "focus_logs"               not in data: data["focus_logs"]               = []
-            if "hourly_focus"             not in data: data["hourly_focus"]             = {}
-            if "hourly_task_distribution" not in data: data["hourly_task_distribution"] = {}
-            if "budgets"                  not in data: data["budgets"]                  = {}
-            if "settings"                 not in data: data["settings"]                 = {}
-            if "goals"                    not in data: data["goals"]                    = {}
-            if "journal"                  not in data: data["journal"]                  = []
-            if "pomodoro_notes"           not in data: data["pomodoro_notes"]           = []
-
-            return data
-
-    except (json.JSONDecodeError, TypeError, ValueError):
-        return {
-            "tasks": [], "expenses": [],
-            "categories": ["Study", "Food", "Transport", "Other"],
-            "focus_logs": [], "hourly_focus": {},
-            "hourly_task_distribution": {},
-            "budgets": {}, "settings": {}, "goals": {},
-            "journal": [], "pomodoro_notes": []
-        }
+        os.makedirs(folder, exist_ok=True)
+        if os.name == "nt":
+            os.startfile(folder)  # noqa: S606 - opening our own folder
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", folder])
+        else:
+            subprocess.Popen(["xdg-open", folder])
+        return True
+    except (OSError, AttributeError):
+        log.exception("Could not open data folder %s", folder)
+        return False
 
 
-def save_data(data):
-    with open(DATA_FILE, "w") as f:
-        json.dump(data, f, indent=4)
+# ── Recovery notice (read by the UI) ──────────────────────────────────────────
+
+def pop_recovery_notice() -> str | None:
+    """Returns the pending recovery/migration message once, then clears it."""
+    global _recovery_notice
+    with _lock:
+        notice, _recovery_notice = _recovery_notice, None
+        return notice
+
+
+def _set_notice(message: str) -> None:
+    global _recovery_notice
+    log.warning(message)
+    _recovery_notice = (_recovery_notice + "\n\n" + message) if _recovery_notice else message
+
+
+# ── Default shape ─────────────────────────────────────────────────────────────
+
+def _default_data() -> dict:
+    return {
+        "tasks": [],
+        "expenses": [],
+        "categories": ["Study", "Food", "Transport", "Other"],
+        "focus_logs": [],
+        "hourly_focus": {},
+        "hourly_task_distribution": {},
+        "budgets": {},          # legacy/deprecated — see set_category_budget()
+        "settings": {},         # profile name, currency, theme, etc.
+        "goals": {
+            "daily_focus_minutes": 120,
+            "monthly_expense_budget": 0,
+            "category_budgets": {},
+        },
+        "journal": [],
+        "pomodoro_notes": [],
+    }
+
+
+def _ensure_shape(data: dict) -> dict:
+    """Backfills any missing top-level key with its default."""
+    for key, default in _default_data().items():
+        if key not in data:
+            data[key] = default
+    return data
+
+
+# ── Low-level I/O ─────────────────────────────────────────────────────────────
+
+def _retry(fn, *args):
+    """Runs fn(*args), retrying briefly on PermissionError (Windows file locks)."""
+    delay = 0.05
+    for attempt in range(_IO_RETRIES):
+        try:
+            return fn(*args)
+        except PermissionError:
+            if attempt == _IO_RETRIES - 1:
+                raise
+            time.sleep(delay)
+            delay *= 2
+
+
+def _read_json(path: str) -> dict:
+    """Reads a FocusOS JSON file. Raises ValueError if empty, invalid or not an object."""
+    def _read():
+        with open(path, "r", encoding="utf-8-sig") as f:
+            return f.read()
+    content = _retry(_read)
+    if not content.strip():
+        raise ValueError("file is empty")
+    data = json.loads(content)
+    if not isinstance(data, dict):
+        raise ValueError("JSON root is not an object")
+    return data
+
+
+def _fsync_dir(folder: str) -> None:
+    if os.name == "nt":
+        return  # directory fsync is not supported on Windows
+    try:
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def _write_json_atomic(path: str, data: dict) -> None:
+    """Serialises *data* and atomically replaces *path* with it."""
+    payload = json.dumps(data, indent=4, ensure_ascii=False)  # fail before touching disk
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".focusos-", suffix=".tmp", dir=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        _retry(os.replace, tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    _fsync_dir(folder)
+
+
+def _link_or_copy(src: str, dst: str) -> None:
+    """Atomically makes *dst* a copy of *src* (hard link when possible)."""
+    if os.path.exists(dst) and os.path.samefile(src, dst):
+        return   # already the same file; rename() over a hard link is a no-op
+    tmp = dst + ".tmp"
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    try:
+        os.link(src, tmp)            # O(1) on NTFS / ext4 / APFS
+    except OSError:
+        shutil.copy2(src, tmp)       # FAT, network shares, etc.
+    _retry(os.replace, tmp, dst)
+
+
+# ── Backups ───────────────────────────────────────────────────────────────────
+
+def _snapshot_name(day: str) -> str:
+    return os.path.join(_snapshot_dir(), f"data-{day}.json")
+
+
+def _list_snapshots() -> list[str]:
+    """Daily snapshot paths, newest first."""
+    folder = _snapshot_dir()
+    if not os.path.isdir(folder):
+        return []
+    names = sorted(
+        (n for n in os.listdir(folder) if n.startswith("data-") and n.endswith(".json")),
+        reverse=True,
+    )
+    return [os.path.join(folder, n) for n in names]
+
+
+def _take_daily_snapshot() -> None:
+    """Keeps one copy of data.json per day; prunes to SNAPSHOT_KEEP days."""
+    target = _snapshot_name(datetime.now().strftime("%Y-%m-%d"))
+    try:
+        os.makedirs(_snapshot_dir(), exist_ok=True)
+        _link_or_copy(DATA_FILE, target)
+        for old in _list_snapshots()[SNAPSHOT_KEEP:]:
+            os.unlink(old)
+    except OSError:
+        log.exception("Daily snapshot failed")   # never block a save on this
+
+
+def create_snapshot(label: str) -> str | None:
+    """Copies the current data.json to backups/<label>-<timestamp>.json."""
+    with _lock:
+        if not os.path.exists(DATA_FILE):
+            return None
+        os.makedirs(_snapshot_dir(), exist_ok=True)
+        dest = os.path.join(_snapshot_dir(),
+                            f"{label}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json")
+        shutil.copy2(DATA_FILE, dest)
+        return dest
+
+
+def _backup_candidates() -> list[str]:
+    """Where recovery looks, best first: .bak, then daily snapshots newest first."""
+    return [p for p in [_backup_path(), *_list_snapshots()] if os.path.isfile(p)]
+
+
+def _quarantine(path: str) -> str:
+    """Copies an unreadable data file aside so it is never lost. Raises OSError."""
+    dest = os.path.join(get_data_dir(),
+                        f"data.corrupt-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json")
+    shutil.copy2(path, dest)
+    return dest
+
+
+def _recover(reason: str) -> dict:
+    """Restores the newest readable backup into DATA_FILE and returns it."""
+    kept = None
+    if os.path.exists(DATA_FILE):
+        # If this copy fails we raise: better to stop than to overwrite data.
+        kept = _quarantine(DATA_FILE)
+
+    for candidate in _backup_candidates():
+        try:
+            data = _ensure_shape(_read_json(candidate))
+        except (OSError, ValueError):
+            continue
+        _write_json_atomic(DATA_FILE, data)
+        stamp = datetime.fromtimestamp(os.path.getmtime(candidate)).strftime("%Y-%m-%d %H:%M")
+        msg = (f"Your data file was {reason}. FocusOS restored the backup "
+               f"from {stamp}. Changes made after that time may be missing.")
+        if kept:
+            msg += f" The damaged file was kept at:\n{kept}"
+        _set_notice(msg)
+        return data
+
+    if kept:
+        _set_notice(f"Your data file was {reason} and no backup could be read. "
+                    f"FocusOS started with empty data. The damaged file was kept at:\n{kept}")
+    return _default_data()
+
+
+def _migrate_legacy_file() -> None:
+    """Moves a data.json from the old current-directory location into the data folder."""
+    global _legacy_checked
+    if _legacy_checked:
+        return
+    _legacy_checked = True
+    if os.path.exists(DATA_FILE):
+        return
+
+    seen, found = set(), []
+    for folder in (_PROJECT_DIR, os.getcwd()):
+        path = os.path.abspath(os.path.join(folder, _LEGACY_FILENAME))
+        if path in seen or path == os.path.abspath(DATA_FILE) or not os.path.isfile(path):
+            continue
+        seen.add(path)
+        try:
+            found.append((os.path.getmtime(path), path, _read_json(path)))
+        except (OSError, ValueError):
+            log.warning("Ignoring unreadable legacy data file %s", path)
+    if not found:
+        return
+
+    _, legacy_path, data = max(found, key=lambda item: item[0])
+    _write_json_atomic(DATA_FILE, _ensure_shape(data))
+    try:
+        os.replace(legacy_path, legacy_path + ".migrated")
+    except OSError:
+        pass   # copy already succeeded; leaving the old file is harmless
+    _set_notice(f"Your data was moved to {get_data_dir()} so it is found no matter "
+                f"how FocusOS is launched. The old file was renamed to "
+                f"{os.path.basename(legacy_path)}.migrated.")
+
+
+# ── Public load / save ────────────────────────────────────────────────────────
+
+def load_data() -> dict:
+    with _lock:
+        _migrate_legacy_file()
+        if not os.path.exists(DATA_FILE):
+            if _backup_candidates():
+                return _recover("missing")
+            return _default_data()
+        try:
+            return _ensure_shape(_read_json(DATA_FILE))
+        except ValueError as exc:   # JSONDecodeError and UnicodeDecodeError included
+            log.error("data.json unreadable: %s", exc)
+            return _recover("damaged")
+
+
+def save_data(data: dict) -> None:
+    if not isinstance(data, dict):
+        raise TypeError("save_data expects a dict")
+    with _lock:
+        if os.path.exists(DATA_FILE):
+            try:
+                _link_or_copy(DATA_FILE, _backup_path())   # keep the last good file
+            except OSError:
+                log.exception("Could not refresh %s", _backup_path())
+        _write_json_atomic(DATA_FILE, data)
+        if not os.path.exists(_snapshot_name(datetime.now().strftime("%Y-%m-%d"))):
+            _take_daily_snapshot()
 
 
 # ── Data Export helpers ───────────────────────────────────────────────────────
@@ -124,35 +417,12 @@ def export_expenses_csv(filepath: str) -> bool:
 # ── Database initialisation ───────────────────────────────────────────────────
 
 def initialize_db():
-    if not os.path.exists(DATA_FILE):
-        default_data = {
-            "tasks": [],
-            "focus_logs": [],
-            "expenses": [],
-            "categories": ["Study", "Food", "Transport", "Other"],
-            "budgets": {},         # legacy/deprecated — see set_category_budget()
-            "settings": {},        # profile name, currency, accent colour, theme, etc.
-            "goals": {
-                "daily_focus_minutes": 120,
-                "monthly_expense_budget": 0,
-                "category_budgets": {}
-            },
-            "journal": [],         # [{"date": "YYYY-MM-DD", "mood": 3, "went_well": "...", "blockers": "..."}]
-            "pomodoro_notes": []   # [{"date": "...", "task": "...", "note": "..."}]
-        }
-        with open(DATA_FILE, "w") as f:
-            json.dump(default_data, f, indent=4)
-    else:
-        data = load_data()
-        changed = False
-        if "categories"    not in data: data["categories"]    = ["Study", "Food", "Transport", "Other"]; changed = True
-        if "budgets"       not in data: data["budgets"]       = {};  changed = True
-        if "settings"      not in data: data["settings"]      = {};  changed = True
-        if "goals"         not in data: data["goals"]         = {};  changed = True
-        if "journal"       not in data: data["journal"]       = [];  changed = True
-        if "pomodoro_notes" not in data: data["pomodoro_notes"] = []; changed = True
-        if changed:
-            save_data(data)
+    with _lock:
+        if not os.path.exists(DATA_FILE):
+            # load_data() migrates a legacy file or restores a backup when one
+            # exists; otherwise it returns the default shape. Missing keys are
+            # backfilled by load_data() on every read.
+            save_data(load_data())
 
     # One-time migration: fold any legacy data["budgets"] entries into
     # goals["category_budgets"], which is now the single source of truth.
@@ -461,12 +731,18 @@ def backup_data(dest_path: str) -> None:
     Copies the current DATA_FILE to *dest_path*.
     Raises OSError on any I/O failure so the caller can surface it.
     """
-    import shutil
-    # Ensure latest in-memory state is flushed before copying
-    if not os.path.exists(DATA_FILE):
-        # Nothing to back up — write a clean default so the copy succeeds
-        save_data(load_data())
-    shutil.copy2(DATA_FILE, dest_path)
+    with _lock:
+        if not os.path.exists(DATA_FILE):
+            save_data(load_data())   # nothing saved yet: write the defaults first
+        shutil.copy2(DATA_FILE, dest_path)
+
+
+# Expected container type for each known top-level key.
+_KEY_TYPES = {
+    "tasks": list, "expenses": list, "categories": list, "focus_logs": list,
+    "journal": list, "pomodoro_notes": list, "hourly_focus": dict,
+    "hourly_task_distribution": dict, "budgets": dict, "settings": dict, "goals": dict,
+}
 
 
 def validate_backup(src_path: str) -> tuple[bool, str]:
@@ -495,6 +771,10 @@ def validate_backup(src_path: str) -> tuple[bool, str]:
     if missing:
         return False, f"Missing expected keys: {', '.join(sorted(missing))}."
 
+    wrong = [k for k, t in _KEY_TYPES.items() if k in data and not isinstance(data[k], t)]
+    if wrong:
+        return False, f"Unexpected data type for: {', '.join(sorted(wrong))}."
+
     return True, ""
 
 
@@ -512,10 +792,12 @@ def restore_data(src_path: str) -> tuple[bool, str]:
         return False, reason
 
     try:
-        with open(src_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        save_data(data)
-    except OSError as exc:
+        data = _ensure_shape(_read_json(src_path))
+        with _lock:
+            # Safety net: the data being replaced is kept in backups/.
+            create_snapshot("pre-restore")
+            save_data(data)
+    except (OSError, ValueError) as exc:
         return False, f"Could not write data file: {exc}"
 
     # Keep the legacy-budgets migration consistent after a restore too,
