@@ -16,6 +16,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import flet as ft
+from ...flet_compat import show_dialog
 
 from .constants import (
     BG_CARD, BG_CARD2, ACCENT, BORDER, TEXT_DIM,
@@ -214,13 +215,7 @@ def _build_header(
             actions_alignment=ft.MainAxisAlignment.END,
         )
         dlg_ref.append(dlg)
-        if dlg not in page.overlay:
-            page.overlay.append(dlg)
-        dlg.open = True
-        try:
-            page.update()
-        except Exception:
-            pass
+        show_dialog(page, dlg)
 
     # ── Category chip builder ─────────────────────────────────────────────────
     def _make_chip(c: str, is_orphan: bool = False) -> ft.Control:

@@ -11,6 +11,7 @@ except ModuleNotFoundError:
 
 from modules.glass_theme import create_glass_card
 from modules.file_dialogs import pick_save_path   # ← P4-T2
+from modules.flet_compat import show_snackbar
 
 # ── Native desktop notifications (Windows only) ──────────────────────────────
 _toaster = None
@@ -105,12 +106,7 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
             else:
                 msg = f"Export failed — could not write to {path}"
                 color = "#FF4B4B"
-            page.open(ft.SnackBar(
-                content=ft.Text(msg, color="#FFFFFF"),
-                bgcolor=color,
-                duration=4000,
-            ))
-            page.update()
+            show_snackbar(page, msg, bgcolor=color, duration=4000)
 
         pick_save_path(
             page,
@@ -146,7 +142,7 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
             dm.save_data(data)
             
             editing_task_id = -1
-            submit_btn.text = "Add to Matrix"
+            submit_btn.content = "Add to Matrix"
             submit_btn.icon = ft.Icons.ADD_ROUNDED
 
         task_input.value = ""
@@ -183,7 +179,7 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
                 quadrant_dropdown.value = str(quad)
                 comment_input.value = comm
                 due_date_display.value = due if due else ""
-                submit_btn.text = "Save Modifications"
+                submit_btn.content = "Save Modifications"
                 submit_btn.icon = ft.Icons.EDIT_ROUNDED
                 page.update()
             return handle

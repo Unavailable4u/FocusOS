@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 
 import flet as ft
+from ...flet_compat import copy_to_clipboard, show_snackbar
 
 from .constants import (
     BG_CARD2, TEXT_DIM, BLOCK_ICONS,
@@ -121,21 +122,8 @@ def _view_code(content: str, meta: dict, page: ft.Page, bid: str = "") -> ft.Con
     lang = meta.get("language", "")
 
     def _copy_code(e):
-        page.set_clipboard(content)
-        page.overlay[:] = [
-            o for o in page.overlay
-            if not (isinstance(o, ft.SnackBar) and not o.open)
-        ]
-        snack = ft.SnackBar(
-            content=ft.Text("Code copied", color="white"),
-            bgcolor="#151B25",
-            open=True,
-        )
-        page.overlay.append(snack)
-        try:
-            page.update()
-        except Exception:
-            pass
+        copy_to_clipboard(page, content)
+        show_snackbar(page, "Code copied", bgcolor="#151B25", duration=2000)
 
     code_box = ft.Container(
         content=ft.Column([

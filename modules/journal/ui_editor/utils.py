@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 
 import flet as ft
+from ...flet_compat import show_dialog
 
 from .constants import BORDER, ACCENT, BG_CARD2, TEXT_DIM
 from .code_runner import (
@@ -160,13 +161,7 @@ def _open_python_path_dialog(
         actions_alignment=ft.MainAxisAlignment.END,
     )
     dlg_ref.append(dlg)
-    if dlg not in page.overlay:
-        page.overlay.append(dlg)
-    dlg.open = True
-    try:
-        page.update()
-    except Exception:
-        pass
+    show_dialog(page, dlg)
 
 
 # ── Open file with OS default application ─────────────────────────────────────

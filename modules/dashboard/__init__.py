@@ -2,13 +2,30 @@ import flet as ft
 from datetime import datetime, timedelta
 import data_manager as dm
 import asyncio
+import logging
 from .engine import parse_aggregated_metrics, get_date_range_display_string, get_focus_streak, calculate_focus_streak, get_weekly_summary, evaluate_and_unlock_badges, get_focus_vs_spending_by_day
 from .timelines import build_chrono_timeline_graph, build_expense_trend_graph, build_monthly_horizontal_focus_graph
 from .charts import create_stat_card, build_proportional_share_panel, build_upcoming_goal_pie_panel, build_focus_vs_spending_chart, build_monthly_budget_chart, build_radar_chart
 from .streaks import build_streak_heatmap_panel
 from ..quotes import get_quote_for_today
+from ..flet_compat import close_dialog, show_dialog
+
+log = logging.getLogger("focusos")
 
 _DASHBOARD_FALLBACK_TITLE = "Comprehensive Performance Dashboard Engine"
+
+# The weekly-wrap banner is a page-level dialog that stays open when the user
+# switches tabs, while the dashboard is rebuilt on every visit.  Remember the
+# last one so a new visit replaces it instead of stacking a second banner.
+_banner_state: dict = {"banner": None}
+
+
+def _show_weekly_banner(page: ft.Page, banner: ft.Banner) -> None:
+    previous = _banner_state["banner"]
+    if previous is not None and previous is not banner:
+        close_dialog(page, previous)
+    _banner_state["banner"] = banner
+    show_dialog(page, banner)
 
 
 def _get_dashboard_title() -> str:
@@ -222,10 +239,7 @@ def build_dashboard(page: ft.Page):
             except Exception:
                 pass
 
-        try:
-            asyncio.run_coroutine_threadsafe(_do_scroll(), page.loop)
-        except Exception:
-            pass
+        page.run_task(_do_scroll)
 
     def interval_changed(e):
         nonlocal current_interval, time_offset
@@ -325,18 +339,15 @@ def build_dashboard(page: ft.Page):
 
     def _dismiss_banner(e):
         dm.save_settings({"last_summary_dismissed": _this_monday()})
-        try:
-            page.close(weekly_banner)
-        except Exception:
-            pass
+        close_dialog(page, weekly_banner)
 
     if _should_show_banner():
         s = get_weekly_summary()
         weekly_banner.content = ft.Text(_build_banner_text(s), color="white", size=13)
         try:
-            page.open(weekly_banner)
-        except Exception:
-            pass
+            _show_weekly_banner(page, weekly_banner)
+        except Exception:  # noqa: BLE001 - the banner is optional, never block the dashboard
+            log.exception("Could not show the weekly summary banner")
 
     interval_toggle = ft.CupertinoSegmentedButton(
         controls=[

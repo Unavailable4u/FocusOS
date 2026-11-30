@@ -29,6 +29,7 @@ from ..data import (
     mood_word, mood_emoji,
 )
 from ...file_dialogs import pick_open_file, pick_save_path
+from ...flet_compat import scroll_to_key, show_snackbar
 from .constants import ACCENT, BG_CARD2, BORDER, TEXT_DIM, _detect_file_type
 from .header import _build_header
 from .toolbar import _build_format_toolbar, _build_outline_panel
@@ -232,10 +233,7 @@ def build_editor_page(
 
         # ── Rebuild the outer layout if the outline panel is toggled ──────────
         def _scroll_to_block(idx: int) -> None:
-            try:
-                body_col.scroll_to(key=f"block_{idx}", duration=300)
-            except Exception:
-                pass
+            scroll_to_key(body_col, f"block_{idx}", duration=300)
 
         if st["outline_visible"]:
             _layout_row.controls = [
@@ -255,11 +253,7 @@ def build_editor_page(
 
     # ── Snackbar helper ───────────────────────────────────────────────────────
     def _snack(msg: str, color: str = "white") -> None:
-        page.overlay.append(ft.SnackBar(
-            content=ft.Text(msg, color=color),
-            bgcolor=BG_CARD2,
-            open=True,
-        ))
+        show_snackbar(page, msg, bgcolor=BG_CARD2, color=color)
         try:
             page.update()
         except Exception:

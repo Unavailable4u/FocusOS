@@ -6,6 +6,7 @@ import data_manager as dm
 from .engine import load_expense_data, save_expense_data, get_filter_date_range, get_filter_banner_string, get_filtered_expenses
 from modules.color_palette import get_expense_color
 from modules.file_dialogs import pick_save_path   # ← P4-T3
+from modules.flet_compat import show_snackbar
 
 # Budget progress bar colours
 _BUDGET_OK      = "#00E676"   # green  — under 80 %
@@ -124,12 +125,7 @@ def build_expenses(page: ft.Page, initial_query: str = None):
                 msg   = f"Export failed — could not write to {path}"
                 color = "#FF4B4B"
 
-            page.open(ft.SnackBar(
-                content=ft.Text(msg, color="#FFFFFF"),
-                bgcolor=color,
-                duration=4000,
-            ))
-            page.update()
+            show_snackbar(page, msg, bgcolor=color, duration=4000)
 
         pick_save_path(
             page,
@@ -196,7 +192,7 @@ def build_expenses(page: ft.Page, initial_query: str = None):
                 # Deleted while it was being edited: keep what the user typed.
                 dm.add_expense(title, amt, category_dropdown.value, date=saved_date_str)
             editing_id      = None
-            submit_btn.text = "Log Transaction"
+            submit_btn.content = "Log Transaction"
             submit_btn.icon = ft.Icons.MONETIZATION_ON_ROUNDED
 
         expense_title.value       = ""
@@ -395,7 +391,7 @@ def build_expenses(page: ft.Page, initial_query: str = None):
                         expense_amount.value     = dm.format_amount(a)
                         category_dropdown.value  = c
                         expense_date_input.value = d
-                        submit_btn.text          = "Save Modifications"
+                        submit_btn.content       = "Save Modifications"
                         submit_btn.icon          = ft.Icons.EDIT_ROUNDED
                         page.update()
                     return handle
@@ -701,7 +697,7 @@ def build_expenses(page: ft.Page, initial_query: str = None):
     manage_cat_dropdown = ft.Dropdown(
     label="Category",
     label_style=ft.TextStyle(color="#45A29E"), border_color="#243142", width=140)
-    manage_cat_dropdown.on_change = manage_cat_dropdown_changed
+    manage_cat_dropdown.on_select = manage_cat_dropdown_changed
 
     # Inline per-category budget field — sits next to manage_cat_dropdown and
     # always reflects/edits the budget for whichever category is selected

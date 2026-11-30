@@ -1,8 +1,15 @@
 import flet as ft
 import asyncio
+import logging
 import sys
 import os
 from datetime import datetime
+
+try:
+    # Flet 0.85 moved Audio out of the core package: pip install flet-audio
+    import flet_audio as fta
+except ImportError:
+    fta = None
 
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(os.path.dirname(CURRENT_DIR))
@@ -12,7 +19,10 @@ if PROJECT_ROOT not in sys.path:
 import data_manager as dm
 from modules.glass_theme import GLASS_THEMES, create_glass_card
 from modules.color_palette import get_task_color
+from modules.flet_compat import close_dialog, show_dialog, show_snackbar
 from .clock_face import generate_precision_radial_clock
+
+log = logging.getLogger("focusos")
 
 _global_timer_session = None
 
@@ -52,7 +62,9 @@ AMBIENT_SOUNDS = {
     "Lo-fi":       "assets/sounds/lofi.mp3",
 }
 
-_AUDIO_OVERLAY_TAG = "__ambient_audio__"
+# The live ambient-audio service.  Module level on purpose: the Pomodoro page
+# is rebuilt on every tab switch, but the sound must keep playing.
+_ambient: dict = {"audio": None}
 
 
 def _get_task_color(task_name, data=None):
@@ -204,53 +216,56 @@ def build_pomodoro(page: ft.Page):
 
     # ── Ambient sound helpers ────────────────────────────────────────────────
 
-    def _find_audio_overlay():
-        for ctrl in page.overlay:
-            if getattr(ctrl, "data", None) == _AUDIO_OVERLAY_TAG:
-                return ctrl
-        return None
+    def _resolve_sound_file(src: str) -> str:
+        """Path on disk for a sound source (bundled sounds are repo-relative)."""
+        return src if os.path.isabs(src) else os.path.join(PROJECT_ROOT, src)
 
-    def _remove_audio_overlay():
-        audio_ctrl = _find_audio_overlay()
-        if audio_ctrl is not None:
+    def _sound_unavailable(reason: str) -> None:
+        """Turn ambient sound off again and tell the user why."""
+        state["sound_enabled"] = False
+        sound_toggle.value = False
+        try:
+            sound_toggle.update()
+        except RuntimeError:  # the Pomodoro page is not on screen right now
+            pass
+        show_snackbar(page, reason, bgcolor="#7A1F1F", duration=5000)
+
+    async def _sync_ambient_audio():
+        """
+        Make the audio player match state["sound_enabled"] / state["sound_src"].
+
+        Runs on the page's event loop: flet_audio.Audio is an async service, and
+        a service only attaches to the page when it is created from page context.
+        """
+        old = _ambient["audio"]
+        _ambient["audio"] = None
+        if old is not None:
             try:
-                audio_ctrl.pause()
-            except Exception:
-                pass
-            page.overlay.remove(audio_ctrl)
-            try:
-                page.update()
-            except Exception:
-                pass
+                await old.pause()
+            except Exception:  # noqa: BLE001 - the old player may already be gone
+                log.debug("Could not pause the previous ambient sound", exc_info=True)
 
-    def _add_audio_overlay(src: str):
-        def _on_audio_state(e):
-            if state["sound_enabled"] and e.data in ("completed", "3", "4"):
-                try:
-                    audio_ctrl.play()
-                    page.update()
-                except Exception:
-                    pass
-
-        audio_ctrl = ft.Audio(
+        if not state["sound_enabled"]:
+            return
+        src = AMBIENT_SOUNDS.get(state["sound_src"])
+        if not src:
+            return
+        if fta is None:
+            _sound_unavailable("Ambient sound needs the flet-audio package: "
+                               "pip install flet-audio==0.85.3")
+            return
+        if not os.path.isfile(_resolve_sound_file(src)):
+            _sound_unavailable(f"Sound file not found: {src}")
+            return
+        _ambient["audio"] = fta.Audio(
             src=src,
             autoplay=True,
             volume=0.6,
-            data=_AUDIO_OVERLAY_TAG,
-            on_state_changed=_on_audio_state,
+            release_mode=fta.ReleaseMode.LOOP,   # ambient sound repeats until switched off
         )
-        page.overlay.append(audio_ctrl)
-        try:
-            page.update()
-        except Exception:
-            pass
 
     def _apply_sound_state():
-        _remove_audio_overlay()
-        if state["sound_enabled"]:
-            src = AMBIENT_SOUNDS.get(state["sound_src"])
-            if src:
-                _add_audio_overlay(src)
+        page.run_task(_sync_ambient_audio)
 
     def on_sound_toggle(e):
         state["sound_enabled"] = sound_toggle.value
@@ -288,11 +303,7 @@ def build_pomodoro(page: ft.Page):
                     except Exception:
                         pass
 
-            dialog.open = False
-            try:
-                page.update()
-            except Exception:
-                pass
+            close_dialog(page, dialog)
             on_done_callback()
 
         dialog = ft.AlertDialog(
@@ -344,11 +355,13 @@ def build_pomodoro(page: ft.Page):
             actions_alignment=ft.MainAxisAlignment.END,
         )
 
-        page.open(dialog)
         try:
-            page.update()
-        except Exception:
-            pass
+            show_dialog(page, dialog)
+        except Exception:  # noqa: BLE001
+            # Never strand the timer: if the note dialog cannot be shown, skip
+            # the note and carry on with the break.
+            log.exception("Could not show the sprint note dialog")
+            on_done_callback()
 
     # ── Segment completion ───────────────────────────────────────────────────
 
@@ -734,15 +747,11 @@ def build_pomodoro(page: ft.Page):
                 try: error_text.update()
                 except Exception: pass
                 return
-            dialog.open = False
-            try: page.update()
-            except Exception: pass
+            close_dialog(page, dialog)
             _register_custom_sound(p)
 
         def _on_cancel(_):
-            dialog.open = False
-            try: page.update()
-            except Exception: pass
+            close_dialog(page, dialog)
 
         dialog = ft.AlertDialog(
             modal=True,
@@ -774,9 +783,7 @@ def build_pomodoro(page: ft.Page):
             ],
             actions_alignment=ft.MainAxisAlignment.END,
         )
-        page.open(dialog)
-        try: page.update()
-        except Exception: pass
+        show_dialog(page, dialog)
     # ────────────────────────────────────────────────────────────────────────
 
     sound_row = ft.Container(
@@ -886,10 +893,8 @@ def build_pomodoro(page: ft.Page):
             start_btn.visible, stop_btn.visible, skip_break_btn.visible = False, False, True
 
     # Restore ambient audio if it was active before a tab switch.
-    if state["sound_enabled"] and _find_audio_overlay() is None:
-        src = AMBIENT_SOUNDS.get(state["sound_src"])
-        if src:
-            _add_audio_overlay(src)
+    if state["sound_enabled"] and _ambient["audio"] is None:
+        _apply_sound_state()
 
     # ── Part 7 Change A: Restore custom sound dropdown option across tab switches ──
     if state.get("custom_sound_name") and state.get("custom_sound_path"):

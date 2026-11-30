@@ -182,7 +182,7 @@ def _render_code_edit(
         except Exception:
             pass
 
-    lang_dd.on_change = _lang_changed
+    lang_dd.on_select = _lang_changed
 
     return ft.Column([
         ft.Row(

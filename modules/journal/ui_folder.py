@@ -39,6 +39,7 @@ removed, and returns a bool.  No changes to storage logic were needed.
 """
 from __future__ import annotations
 import flet as ft
+from ..flet_compat import show_dialog, show_snackbar
 from datetime import datetime, timedelta, date as date_type
 from typing import Callable
 
@@ -238,11 +239,7 @@ def build_folder_page(
             actions_alignment=ft.MainAxisAlignment.END,
         )
         dlg_ref.append(dlg)
-        if dlg not in page.overlay:
-            page.overlay.append(dlg)
-        dlg.open = True
-        try: page.update()
-        except Exception: pass
+        show_dialog(page, dlg)
 
     # ── Date-range dropdown ───────────────────────────────────────────────────
     date_range_dd = ft.Dropdown(
@@ -274,7 +271,7 @@ def build_folder_page(
         _refresh_month_bar()
         _reload_cards()
 
-    date_range_dd.on_change = _on_date_range_change
+    date_range_dd.on_select = _on_date_range_change
 
     # ── Month-jump bar ────────────────────────────────────────────────────────
     month_bar = ft.Row(spacing=4, scroll=ft.ScrollMode.AUTO)
@@ -404,26 +401,7 @@ def build_folder_page(
 
     # ── Snackbar helper ───────────────────────────────────────────────────────
     def _show_snack(message: str, color: str = "#00FFFF") -> None:
-        """
-        Display a SnackBar without using page.open() or page.snack_bar so it
-        works across all Flet versions.  Stale closed snackbars are pruned
-        from the overlay first to avoid accumulation.
-        """
-        page.overlay[:] = [
-            o for o in page.overlay
-            if not (isinstance(o, ft.SnackBar) and not o.open)
-        ]
-        snack = ft.SnackBar(
-            content=ft.Text(message, color="white"),
-            bgcolor=BG_CARD2,
-            duration=2500,
-            open=True,
-        )
-        page.overlay.append(snack)
-        try:
-            page.update()
-        except Exception:
-            pass
+        show_snackbar(page, message, bgcolor=BG_CARD2, duration=2500)
 
     # ── Entry card builder ────────────────────────────────────────────────────
     def _entry_card(entry: dict) -> ft.Container:

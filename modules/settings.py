@@ -8,6 +8,7 @@ from .color_palette import (
     get_expense_color,
 )
 from .file_dialogs import pick_save_path, pick_open_file, pick_image
+from .flet_compat import close_dialog, show_dialog, show_snackbar
 from .glass_theme import GLASS_THEMES, DEFAULT_OPACITY
 
 
@@ -238,7 +239,7 @@ def _build_glass_theme_section(page: ft.Page) -> ft.Container:
         width=220,
         options=[ft.dropdown.Option(k) for k in GLASS_THEMES.keys()],
     )
-    theme_dropdown.on_change = on_theme_change
+    theme_dropdown.on_select = on_theme_change
 
     def on_opacity_change(e):
         _state["opacity"] = round(float(e.control.value), 2)
@@ -574,11 +575,11 @@ def _build_backup_restore_section(page: ft.Page) -> ft.Container:
 
     def _show_confirm_dialog(src_path: str) -> None:
         def on_confirm(e):
-            page.close(dlg)
+            close_dialog(page, dlg)
             _do_restore(src_path)
 
         def on_cancel(e):
-            page.close(dlg)
+            close_dialog(page, dlg)
             _set_status("Restore cancelled.", ok=True)
 
         dlg = ft.AlertDialog(
@@ -600,7 +601,7 @@ def _build_backup_restore_section(page: ft.Page) -> ft.Container:
             ],
             actions_alignment=ft.MainAxisAlignment.END,
         )
-        page.open(dlg)
+        show_dialog(page, dlg)
 
     def _on_restore_result(src_path: str | None) -> None:
         if not src_path:
@@ -900,15 +901,40 @@ def build_settings(page: ft.Page):
     )
 
     # ── Data & Privacy ─────────────────────────────────────────────────────────
-    def clear_focus_logs(e):
+    def _do_clear_focus_logs() -> None:
         data = dm.load_data()
         data["focus_logs"] = []
         data["hourly_task_distribution"] = {}
         dm.save_data(data)
-        page.open(ft.SnackBar(
-            content=ft.Text("Focus logs cleared.", color="white"),
-            bgcolor="#1E2631",
-        ))
+        show_snackbar(page, "Focus logs cleared.")
+
+    def clear_focus_logs(e):
+        def on_confirm(_):
+            close_dialog(page, dlg)
+            _do_clear_focus_logs()
+
+        dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Clear all focus logs?"),
+            content=ft.Text(
+                "This permanently deletes your recorded focus time, so the "
+                "dashboard, streaks and badges start from zero. Tasks, "
+                "expenses and journal entries are not affected. "
+                "This cannot be undone.",
+                size=13,
+            ),
+            actions=[
+                ft.TextButton("Cancel", on_click=lambda _: close_dialog(page, dlg)),
+                ft.FilledButton(
+                    "Clear logs",
+                    on_click=on_confirm,
+                    style=ft.ButtonStyle(bgcolor=ft.Colors.RED_700),
+                ),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        show_dialog(page, dlg)
+
     data_section = ft.Container(
         content=ft.Column([
             ft.Text("Data & Privacy", size=16, weight=ft.FontWeight.W_600),

@@ -186,7 +186,7 @@ def _build_format_toolbar(
             size = 14
         _apply_font_size(size)
 
-    font_size_dd.on_change = _font_changed
+    font_size_dd.on_select = _font_changed
 
     # ── Format buttons ────────────────────────────────────────────────────────
 

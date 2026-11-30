@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import flet as ft
 import data_manager as dm
+from modules.flet_compat import close_dialog, show_dialog
 
 
 # ── Palette / style constants (match dashboard dark theme) ───────────────────
@@ -167,7 +168,7 @@ def _run_wizard(page: ft.Page, on_complete: callable) -> None:  # noqa: C901
         dots_row.controls = [_step_dot(i, step_idx) for i in range(TOTAL_STEPS)]
 
         is_last = step_idx == TOTAL_STEPS - 1
-        btn_next.current.text       = "Get Started 🚀" if is_last else "Next →"
+        btn_next.current.content    = "Get Started 🚀" if is_last else "Next →"
         btn_next.current.bgcolor    = _STEP_CLR[step_idx]
         btn_back.current.visible    = step_idx > 0
 
@@ -217,12 +218,7 @@ def _run_wizard(page: ft.Page, on_complete: callable) -> None:  # noqa: C901
         dm.save_settings({"onboarding_complete": True})
 
     def _close_dialog() -> None:
-        """Close the dialog — compatible with both old and new Flet APIs."""
-        try:
-            page.close(dlg)          # Flet >= 0.23
-        except AttributeError:
-            dlg.open = False
-            page.update()
+        close_dialog(page, dlg)
 
     # ── Button handlers ───────────────────────────────────────────────────────
     def on_next(e):
@@ -352,10 +348,4 @@ def _run_wizard(page: ft.Page, on_complete: callable) -> None:  # noqa: C901
     # Populate the first step before opening
     _render_step(0)
 
-    # Open dialog — compatible with both old and new Flet APIs
-    try:
-        page.open(dlg)               # Flet >= 0.23
-    except AttributeError:
-        page.dialog = dlg
-        dlg.open = True
-        page.update()
+    show_dialog(page, dlg)
