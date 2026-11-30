@@ -1,6 +1,6 @@
 import flet as ft
-import asyncio
 import logging
+import math
 import sys
 import os
 from datetime import datetime
@@ -17,42 +17,25 @@ if PROJECT_ROOT not in sys.path:
     sys.path.append(PROJECT_ROOT)
 
 import data_manager as dm
+from modules import shortcuts
 from modules.glass_theme import GLASS_THEMES, create_glass_card
 from modules.color_palette import get_task_color
 from modules.flet_compat import close_dialog, show_dialog, show_snackbar
 from .clock_face import generate_precision_radial_clock
+from .controller import find_task_id, get_controller
+from .engine import DEFAULT_TASK, FOCUS, LONG_BREAK, Durations
 
 log = logging.getLogger("focusos")
 
-_global_timer_session = None
-
-# ── Native desktop notifications (Windows only) ──────────────────────────────
-_toaster = None
-if os.name == "nt":
-    try:
-        from win10toast import ToastNotifier
-        _toaster = ToastNotifier()
-    except ImportError:
-        _toaster = None
-
-
-def _notify(title: str, message: str, duration: int = 5) -> None:
-    """
-    Fires a native Windows toast notification. No-op on any other platform,
-    and any failure here is swallowed so it can never interrupt the timer flow.
-    threaded=True is required to avoid blocking the async tick loop.
-    """
-    if _toaster is None:
-        return
-    try:
-        _toaster.show_toast(
-            title,
-            message,
-            duration=duration,
-            threaded=True,
-        )
-    except Exception:
-        pass
+# Page preferences kept across tab switches (the timer lives in the controller).
+_view_state: dict = {
+    "active_view": "Bars",
+    "active_theme": "Glass Cyan",
+    "sound_enabled": False,
+    "sound_src": "None",
+    "custom_sound_path": None,
+    "custom_sound_name": None,
+}
 
 # ── Ambient sound constants ──────────────────────────────────────────────────
 AMBIENT_SOUNDS = {
@@ -77,142 +60,47 @@ def _get_task_color(task_name, data=None):
     return get_task_color(task_name, all_known_tasks=db_tasks)
 
 
-def get_mini_timer_text() -> tuple:
-    """
-    Returns (display_string, should_be_visible).
-    display_string: e.g. "23:41  ·  Reading  ▶"
-    should_be_visible: True once the timer has been started at least once.
-    """
-    s = _global_timer_session
-    if s is None:
-        return "", False
-    task = s.get("selected_task", "General Study")
-    mode = s.get("current_mode", "Focus")
-    running = s.get("timer_running", False)
+def _push(control) -> None:
+    """Send a control's changes to the window, if it is on screen."""
+    try:
+        control.update()
+    except RuntimeError:  # not mounted (yet)
+        pass
 
-    if mode == "Focus":
-        remaining = s.get("total_focus_remaining", 0)
-        seg_elapsed = s.get("current_segment_elapsed", 0)
-        sprint_total = min(25 * 60, remaining + seg_elapsed)
-        secs = max(0, sprint_total - seg_elapsed)
-    else:
-        secs = max(0, s.get("break_time_remaining", 0))
 
-    mins, sec = divmod(secs, 60)
-    time_str = f"{mins:02d}:{sec:02d}"
-    icon = "▶" if running else "⏸"
-    mode_label = "" if mode == "Focus" else f" [{mode}]"
-    text = f"{time_str}  ·  {task}{mode_label}  {icon}"
+def _apply(control, **values) -> None:
+    """Set properties on a control and redraw it only if something changed."""
+    changed = False
+    for name, value in values.items():
+        if getattr(control, name) != value:
+            setattr(control, name, value)
+            changed = True
+    if changed:
+        _push(control)
 
-    ever_started = (s.get("completed_sprints", 0) > 0
-                    or s.get("current_segment_elapsed", 0) > 0
-                    or running)
-    return text, ever_started
+
+class _View:
+    """What the controller needs from the page that is on screen."""
+
+    def __init__(self, render, show_durations, refresh_analytics):
+        self.render = render
+        self.show_durations = show_durations
+        self.refresh_analytics = refresh_analytics
 
 
 def build_pomodoro(page: ft.Page):
-    global _global_timer_session
-
-    if _global_timer_session is None:
-        _global_timer_session = {
-            "timer_running": False,
-            "current_mode": "Focus",
-            "total_focus_remaining": 25 * 60,
-            "current_segment_elapsed": 0,
-            "break_time_remaining": 0,
-            "completed_sprints": 0,
-            "active_view": "Bars",
-            "active_theme": "Glass Cyan",
-            "selected_task": "General Study",
-            "live_timer_text": None,
-            "live_progress_bar": None,
-            "sound_enabled": False,
-            "sound_src": "None",
-            "pending_task_selection": None,
-            # ── Part 7: custom sound state ──────────────────────────────────
-            "custom_sound_path": None,
-            "custom_sound_name": None,
-        }
-
-    state = _global_timer_session
+    controller = get_controller()
+    timer = controller.timer
+    controller.detach()          # the previous copy of this page is gone
+    controller.sync_defaults()
+    state = _view_state
     data_now = dm.load_data()
+    task_colors: dict = {}       # looked up once per task, not once per second
 
-    def get_config_durations():
-        try:
-            total_focus_mins = float(focus_input.value) if focus_input.value else 25.0
-            short_mins = float(short_break_input.value) if short_break_input.value else 5.0
-            long_mins = float(long_break_input.value) if long_break_input.value else 15.0
-            interval_target = int(interval_input.value) if interval_input.value else 4
-        except ValueError:
-            total_focus_mins, short_mins, long_mins, interval_target = 25.0, 5.0, 15.0, 4
-        return {
-            "Total Focus": int(total_focus_mins * 60),
-            "Short Break": int(short_mins * 60),
-            "Long Break": int(long_mins * 60),
-            "Interval Target": interval_target
-        }
-
-    def update_timer_display():
-        config = get_config_durations()
-        target_text = state["live_timer_text"] if state["live_timer_text"] else timer_text
-        target_progress = state["live_progress_bar"] if state["live_progress_bar"] else progress_bar
-        selected_task = state["selected_task"]
-        active_color_token = _get_task_color(selected_task)
-
-        if state["current_mode"] == "Focus":
-            current_sprint_total = min(25 * 60, state["total_focus_remaining"] + state["current_segment_elapsed"])
-            display_seconds = current_sprint_total - state["current_segment_elapsed"]
-            mins, secs = divmod(max(0, display_seconds), 60)
-            target_text.value = f"{mins:02d}:{secs:02d}"
-            target_progress.value = min(1.0, state["current_segment_elapsed"] / current_sprint_total) if current_sprint_total > 0 else 0.0
-            target_progress.color = active_color_token
-        else:
-            mins, secs = divmod(max(0, state["break_time_remaining"]), 60)
-            target_text.value = f"{mins:02d}:{secs:02d}"
-            target_break = config["Short Break"] if state["current_mode"] == "Short Break" else config["Long Break"]
-            target_progress.value = min(1.0, (target_break - state["break_time_remaining"]) / target_break) if target_break > 0 else 1.0
-            target_progress.color = "#FF1744" if state["current_mode"] == "Short Break" else "#D500F9"
-
-        try:
-            page.update()
-        except Exception:
-            pass
-
-    def apply_config_changes(e):
-        if not state["timer_running"]:
-            config = get_config_durations()
-            state["total_focus_remaining"] = config["Total Focus"]
-            state["current_segment_elapsed"] = 0
-            update_timer_display()
-
-    async def tick():
-        while state["timer_running"]:
-            await asyncio.sleep(1)
-            if not state["timer_running"]:
-                break
-            if state["current_mode"] == "Focus":
-                if state["total_focus_remaining"] > 0:
-                    state["total_focus_remaining"] -= 1
-                    state["current_segment_elapsed"] += 1
-                    if state["current_segment_elapsed"] % 60 == 0:
-                        selected_task = state["selected_task"]
-                        # log_focus() writes focus_logs AND hourly_task_distribution.
-                        dm.log_focus(selected_task, 1)
-                        refresh_analytics_display()
-                    update_timer_display()
-                    if state["current_segment_elapsed"] >= 25 * 60 and state["total_focus_remaining"] > 0:
-                        handle_segment_completion(reached_25_min=True)
-                        break
-                else:
-                    handle_segment_completion(reached_25_min=False)
-                    break
-            else:
-                if state["break_time_remaining"] > 0:
-                    state["break_time_remaining"] -= 1
-                    update_timer_display()
-                else:
-                    auto_resume_focus()
-                    break
+    def task_color(task_name):
+        if task_name not in task_colors:
+            task_colors[task_name] = _get_task_color(task_name)
+        return task_colors[task_name]
 
     # ── Ambient sound helpers ────────────────────────────────────────────────
 
@@ -276,195 +164,73 @@ def build_pomodoro(page: ft.Page):
         if state["sound_enabled"]:
             _apply_sound_state()
 
-    # ── Post-session note dialog ─────────────────────────────────────────────
+    # ── Timer display ────────────────────────────────────────────────────────
 
-    def _show_pomodoro_note_dialog(task_name: str, on_done_callback):
-        note_field = ft.TextField(
-            label="What did you accomplish?",
-            label_style=ft.TextStyle(color="#00FFFF"),
-            border_color="rgba(255,255,255,0.3)",
-            focused_border_color="#00FFFF",
-            multiline=True,
-            min_lines=2,
-            max_lines=4,
-            width=380,
-            text_size=13,
-            color="#FFFFFF",
-            hint_text="e.g. Finished chapter 3 review, drafted the intro…",
-            hint_style=ft.TextStyle(color="rgba(255,255,255,0.35)"),
-        )
+    def render():
+        """Redraw the timer card from the engine; only changed controls are sent."""
+        mins, secs = divmod(math.ceil(timer.remaining - 1e-6), 60)
+        progress = min(1.0, int(timer.elapsed + 1e-6) / timer.planned)
+        running = timer.running
 
-        def _close_and_continue(save: bool):
-            if save:
-                note_text = (note_field.value or "").strip()
-                if note_text:
-                    try:
-                        dm.add_pomodoro_note(task_name, note_text)
-                    except Exception:
-                        pass
-
-            close_dialog(page, dialog)
-            on_done_callback()
-
-        dialog = ft.AlertDialog(
-            modal=True,
-            bgcolor="#1A2035",
-            shape=ft.RoundedRectangleBorder(radius=14),
-            title=ft.Row(
-                [
-                    ft.Icon(ft.Icons.EDIT_NOTE_ROUNDED, color="#00FFFF", size=22),
-                    ft.Text(
-                        "Sprint Complete! 🎯",
-                        size=16,
-                        weight=ft.FontWeight.BOLD,
-                        color="#FFFFFF",
-                    ),
-                ],
-                spacing=8,
-            ),
-            content=ft.Column(
-                [
-                    ft.Text(
-                        f"Task: {task_name}",
-                        size=12,
-                        color="rgba(255,255,255,0.55)",
-                        italic=True,
-                    ),
-                    ft.Container(height=6),
-                    note_field,
-                ],
-                tight=True,
-                spacing=4,
-            ),
-            actions=[
-                ft.TextButton(
-                    "Skip",
-                    style=ft.ButtonStyle(color="rgba(255,255,255,0.45)"),
-                    on_click=lambda _: _close_and_continue(save=False),
-                ),
-                ft.FilledButton(
-                    "Save Note",
-                    icon=ft.Icons.SAVE_ROUNDED,
-                    style=ft.ButtonStyle(
-                        bgcolor="#00FFFF",
-                        color="#11151D",
-                    ),
-                    on_click=lambda _: _close_and_continue(save=True),
-                ),
-            ],
-            actions_alignment=ft.MainAxisAlignment.END,
-        )
-
-        try:
-            show_dialog(page, dialog)
-        except Exception:  # noqa: BLE001
-            # Never strand the timer: if the note dialog cannot be shown, skip
-            # the note and carry on with the break.
-            log.exception("Could not show the sprint note dialog")
-            on_done_callback()
-
-    # ── Segment completion ───────────────────────────────────────────────────
-
-    def handle_segment_completion(reached_25_min=True):
-        config = get_config_durations()
-        target_text = state["live_timer_text"] if state["live_timer_text"] else timer_text
-
-        if reached_25_min:
-            state["completed_sprints"] += 1
-            state["current_segment_elapsed"] = 0
-
-            if state["completed_sprints"] % config["Interval Target"] == 0:
-                next_mode = "Long Break"
-                state["break_time_remaining"] = config["Long Break"]
-                break_color = "#D500F9"
-                break_status = "Status: Auto Long Break! ☕"
+        if timer.mode == FOCUS:
+            accent = task_color(timer.task)
+            text_color = accent if running else "#FFFFFF"
+            if running:
+                status = f"Status: Focus sprint {timer.completed_sprints + 1} 🎯"
+            elif timer.in_sprint:
+                status = "Status: Paused ⏸"
             else:
-                next_mode = "Short Break"
-                state["break_time_remaining"] = config["Short Break"]
-                break_color = "#FF1744"
-                break_status = "Status: Auto Short Break! ⚡"
-
-            _notify("Focus segment complete!",
-                    f"Nice work on \"{state['selected_task']}\". Time for a break.")
-
-            def _start_break_after_note():
-                state["current_mode"] = next_mode
-                target_text.color = break_color
-                status_badge.value = break_status
-                start_btn.visible = False
-                stop_btn.visible = False
-                skip_break_btn.visible = True
-                update_timer_display()
-                page.run_task(tick)
-
-            _show_pomodoro_note_dialog(
-                task_name=state["selected_task"],
-                on_done_callback=_start_break_after_note,
-            )
-
+                status = "Status: Ready to Excel 🎯"
+            start_label = "Resume" if timer.in_sprint and not running else "Start Focus"
         else:
-            reset_timer(None)
+            long_break = timer.mode == LONG_BREAK
+            accent = text_color = "#D500F9" if long_break else "#FF1744"
+            untouched = timer.elapsed == 0
+            if running:
+                status = f"Status: Auto {timer.mode}! {'☕' if long_break else '⚡'}"
+            else:
+                status = f"Status: {timer.mode} {'ready' if untouched else 'paused'} ⏸"
+            start_label = "Start Break" if running or untouched else "Resume"
 
-    def auto_resume_focus():
-        target_text = state["live_timer_text"] if state["live_timer_text"] else timer_text
-        state["current_mode"] = "Focus"
-        state["current_segment_elapsed"] = 0
+        _apply(timer_text, value=f"{mins:02d}:{secs:02d}", color=text_color)
+        _apply(progress_bar, value=progress, color=accent)
+        _apply(status_badge, value=status)
+        _apply(start_btn, content=start_label, disabled=running)
+        _apply(stop_btn, disabled=not running)
+        _apply(skip_break_btn, visible=timer.mode != FOCUS)
+        for field in duration_inputs.values():
+            _apply(field, disabled=not timer.idle)
+        if timer.task not in [option.key for option in task_dropdown.options]:
+            task_dropdown.options.append(ft.dropdown.Option(timer.task))
+            _push(task_dropdown)
+        _apply(task_dropdown, value=timer.task, disabled=timer.in_sprint)
+        _apply(real_clock_text, value=datetime.now().strftime("%H:%M:%S"))
 
-        selected_task = state["selected_task"]
-        target_text.color = _get_task_color(selected_task)
+    def show_durations():
+        for key, text in timer.durations.as_minutes().items():
+            _apply(duration_inputs[key], value=text)
 
-        _notify("Break's over!", "Back to focus mode. You've got this.")
+    def apply_config_changes(e):
+        entered = {key: field.value for key, field in duration_inputs.items()}
+        if timer.configure(Durations.from_minutes(entered)):
+            controller.refresh()
 
-        status_badge.value = "Status: Continuing Focus Pool... 🎯"
-        start_btn.visible, stop_btn.visible, skip_break_btn.visible = False, True, False
-        update_timer_display()
-        page.run_task(tick)
-
-    def skip_break_clicked(e):
-        state["break_time_remaining"] = 0
-        auto_resume_focus()
+    def tidy_config_fields(e):
+        """On leaving a field, show the value that is actually in use."""
+        if timer.idle:
+            show_durations()
 
     def start_timer(e):
-        if not state["timer_running"] and state["total_focus_remaining"] > 0:
-            state["timer_running"] = True
-            target_text = state["live_timer_text"] if state["live_timer_text"] else timer_text
-
-            state["selected_task"] = task_dropdown.value if task_dropdown.value else "General Study"
-            target_text.color = _get_task_color(state["selected_task"])
-
-            start_btn.disabled, stop_btn.disabled = True, False
-            toggle_inputs(disabled=True)
-            page.run_task(tick)
-            page.update()
+        controller.start()
 
     def stop_timer(e):
-        state["timer_running"] = False
-        start_btn.disabled, stop_btn.disabled = False, True
-        target_text = state["live_timer_text"] if state["live_timer_text"] else timer_text
-        target_text.color = "#FFFFFF"
-        toggle_inputs(disabled=False)
-        page.update()
+        controller.pause()
 
     def reset_timer(e):
-        state["timer_running"] = False
-        config = get_config_durations()
-        state["current_mode"] = "Focus"
-        state["total_focus_remaining"] = config["Total Focus"]
-        state["current_segment_elapsed"] = state["break_time_remaining"] = state["completed_sprints"] = 0
-        target_text = state["live_timer_text"] if state["live_timer_text"] else timer_text
-        target_text.color = "#FFFFFF"
-        status_badge.value = "Status: Ready to Excel 🎯"
-        start_btn.visible, stop_btn.visible, start_btn.disabled, stop_btn.disabled, skip_break_btn.visible = True, True, False, True, False
-        toggle_inputs(disabled=False)
-        update_timer_display()
-        refresh_analytics_display()
+        controller.reset()
 
-    def toggle_inputs(disabled=False):
-        focus_input.disabled = short_break_input.disabled = long_break_input.disabled = interval_input.disabled = disabled
-        try:
-            focus_input.update(); short_break_input.update(); long_break_input.update(); interval_input.update()
-        except Exception:
-            pass
+    def skip_break_clicked(e):
+        controller.skip_break()
 
     def calculate_total_daily_focus(data):
         distribution = data.get("hourly_task_distribution", {})
@@ -591,7 +357,7 @@ def build_pomodoro(page: ft.Page):
         try:
             data = dm.load_data()
             total_time_badge.value = f"{int(calculate_total_daily_focus(data))}m"
-            total_time_badge.update()
+            _push(total_time_badge)
 
             distribution = data.get("hourly_task_distribution", {})
             today = datetime.now().strftime("%Y-%m-%d")
@@ -610,16 +376,17 @@ def build_pomodoro(page: ft.Page):
                 chart_container_frame.content = generate_precision_radial_clock(today_dist, clock_color_map)
                 chart_title_label.value = "24-Hour Minute-Precision Contextual Task Clock"
 
-            chart_title_label.update()
-            chart_container_frame.update()
+            _push(chart_title_label)
+            _push(chart_container_frame)
             legend_viewport_frame.content = build_dynamic_legend(data)
-            legend_viewport_frame.update()
-        except Exception:
-            pass
+            _push(legend_viewport_frame)
+        except Exception:  # noqa: BLE001 - a chart problem must not stop the timer
+            log.exception("Could not refresh the focus charts")
 
     def on_task_changed(e):
-        state["selected_task"] = task_dropdown.value if task_dropdown.value else "General Study"
-        update_timer_display()
+        title = task_dropdown.value or DEFAULT_TASK
+        timer.set_task(title, find_task_id(title))
+        controller.refresh()
 
     # --- UI CONTROLS INITIALIZATION ---
     status_badge = ft.Text("Status: Ready to Excel 🎯", size=14, weight=ft.FontWeight.W_500, color="#FFFFFF")
@@ -634,45 +401,42 @@ def build_pomodoro(page: ft.Page):
         weight=ft.FontWeight.W_500,
         tooltip="Current local time",
     )
-    state["real_clock_ref"] = real_clock_text
     # ────────────────────────────────────────────────────────────────────────
 
     progress_bar = ft.ProgressBar(value=0.0, color="#00FFFF", bgcolor="rgba(255,255,255,0.1)", width=320, height=6)
 
-    state["live_timer_text"] = timer_text
-    state["live_progress_bar"] = progress_bar
+    def duration_field(label, key, tooltip, width=68):
+        return shortcuts.track_focus(ft.TextField(
+            label=label, value=timer.durations.as_minutes()[key], tooltip=tooltip,
+            label_style=ft.TextStyle(color="#00FFFF"), border_color="rgba(255,255,255,0.2)",
+            width=width, height=40, text_size=13,
+            on_change=apply_config_changes, on_blur=tidy_config_fields,
+        ))
 
-    default_durations = data_now.get("settings", {}).get("default_durations", {})
+    duration_inputs = {
+        "focus": duration_field("Total", "focus", "Total focus time for the session (minutes)"),
+        "sprint": duration_field("Sprint", "sprint", "Length of one focus sprint (minutes)"),
+        "short": duration_field("Short", "short", "Short break (minutes)"),
+        "long": duration_field("Long", "long", "Long break (minutes)"),
+        "interval": duration_field("Interval", "interval",
+                                   "A long break follows every Nth sprint", width=84),
+    }
 
-    focus_input = ft.TextField(label="Work (Min)", value=str(default_durations.get("focus", 150)), label_style=ft.TextStyle(color="#00FFFF"), border_color="rgba(255,255,255,0.2)", width=75, height=40, text_size=13, on_change=apply_config_changes)
-    short_break_input = ft.TextField(label="Short (Min)", value=str(default_durations.get("short", 5)), label_style=ft.TextStyle(color="#00FFFF"), border_color="rgba(255,255,255,0.2)", width=75, height=40, text_size=13)
-    long_break_input = ft.TextField(label="Long (Min)", value=str(default_durations.get("long", 15)), label_style=ft.TextStyle(color="#00FFFF"), border_color="rgba(255,255,255,0.2)", width=75, height=40, text_size=13)
-    interval_input = ft.TextField(label="Interval", value=str(default_durations.get("interval", 3)), label_style=ft.TextStyle(color="#00FFFF"), border_color="rgba(255,255,255,0.2)", width=75, height=40, text_size=13)
-
-    start_btn = ft.FilledButton("Start Focus", icon=ft.Icons.PLAY_ARROW_ROUNDED, style=ft.ButtonStyle(bgcolor="rgba(255,255,255,0.15)", color="#00FFFF"), disabled=state["timer_running"], on_click=start_timer)
-    stop_btn = ft.FilledButton("Pause", icon=ft.Icons.PAUSE_ROUNDED, style=ft.ButtonStyle(bgcolor="rgba(255,255,255,0.15)", color="#FF1744"), disabled=not state["timer_running"], on_click=stop_timer)
+    start_btn = ft.FilledButton("Start Focus", icon=ft.Icons.PLAY_ARROW_ROUNDED, style=ft.ButtonStyle(bgcolor="rgba(255,255,255,0.15)", color="#00FFFF"), on_click=start_timer)
+    stop_btn = ft.FilledButton("Pause", icon=ft.Icons.PAUSE_ROUNDED, style=ft.ButtonStyle(bgcolor="rgba(255,255,255,0.15)", color="#FF1744"), disabled=True, on_click=stop_timer)
     reset_btn = ft.IconButton(icon=ft.Icons.REPLAY_ROUNDED, icon_color="#FFFFFF", icon_size=24, tooltip="Reset Session Pool", on_click=reset_timer)
     skip_break_btn = ft.FilledButton("Skip Break (Resume Work)", icon=ft.Icons.SKIP_NEXT_ROUNDED, style=ft.ButtonStyle(bgcolor="#00FFFF", color="#11151D"), visible=False, on_click=skip_break_clicked)
 
     db_tasks = data_now.get("tasks", [])
-    task_options = [ft.dropdown.Option("General Study")] + [ft.dropdown.Option(t["title"]) for t in db_tasks if not t["completed"]]
+    task_options = [ft.dropdown.Option(DEFAULT_TASK)] + [ft.dropdown.Option(t["title"]) for t in db_tasks if not t["completed"]]
 
-    task_dropdown = ft.Dropdown(label="Link Focus Session to Objective", label_style=ft.TextStyle(color="#00FFFF"), value="General Study", options=task_options, border_color="rgba(255,255,255,0.2)", width=340, on_select=on_task_changed)
+    task_dropdown = ft.Dropdown(label="Link Focus Session to Objective", label_style=ft.TextStyle(color="#00FFFF"), value=DEFAULT_TASK, options=task_options, border_color="rgba(255,255,255,0.2)", width=340, on_select=on_task_changed)
 
+    # A task finished or deleted since it was picked is dropped, unless a sprint
+    # on it is still in progress.
     valid_task_keys = [opt.key for opt in task_options]
-    if state["selected_task"] in valid_task_keys:
-        task_dropdown.value = state["selected_task"]
-    else:
-        state["selected_task"] = "General Study"
-        task_dropdown.value = "General Study"
-
-    # ── Deep-link pre-fill (P12-T1) ──────────────────────────────────────────
-    pending_task = state.get("pending_task_selection")
-    if pending_task is not None:
-        if pending_task in valid_task_keys:
-            task_dropdown.value = pending_task
-            state["selected_task"] = pending_task
-        state["pending_task_selection"] = None
+    if not timer.in_sprint and timer.task not in valid_task_keys:
+        timer.set_task(DEFAULT_TASK)
 
     theme_dropdown = ft.Dropdown(label="Customize Glass Tint", label_style=ft.TextStyle(color="#00FFFF"), value=state["active_theme"], options=[ft.dropdown.Option(t) for t in GLASS_THEMES.keys()], border_color="rgba(255,255,255,0.2)", width=340, on_select=change_page_atmosphere)
 
@@ -722,7 +486,7 @@ def build_pomodoro(page: ft.Page):
             _apply_sound_state()
 
     def _open_custom_sound_dialog(e):
-        path_field = ft.TextField(
+        path_field = shortcuts.track_focus(ft.TextField(
             label="Full path to audio file (.mp3 / .wav / .ogg / .m4a)",
             label_style=ft.TextStyle(color="#00FFFF"),
             border_color="rgba(255,255,255,0.3)",
@@ -732,7 +496,7 @@ def build_pomodoro(page: ft.Page):
             color="#FFFFFF",
             hint_text="e.g. C:\\Users\\You\\Music\\focus.mp3",
             hint_style=ft.TextStyle(color="rgba(255,255,255,0.35)"),
-        )
+        ))
         error_text = ft.Text("", color="#FF1744", size=11)
 
         def _on_confirm(_):
@@ -747,10 +511,12 @@ def build_pomodoro(page: ft.Page):
                 try: error_text.update()
                 except Exception: pass
                 return
+            shortcuts.release_focus(path_field)
             close_dialog(page, dialog)
             _register_custom_sound(p)
 
         def _on_cancel(_):
+            shortcuts.release_focus(path_field)
             close_dialog(page, dialog)
 
         dialog = ft.AlertDialog(
@@ -862,7 +628,7 @@ def build_pomodoro(page: ft.Page):
             ft.Row([start_btn, stop_btn, reset_btn], alignment=ft.MainAxisAlignment.CENTER, spacing=8),
             ft.Container(content=skip_break_btn, padding=5)
         ], alignment=ft.MainAxisAlignment.CENTER, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
-        theme_name=state["active_theme"], width=380, height=310
+        theme_name=state["active_theme"], width=380, height=350
     )
 
     right_chart_card = create_glass_card(
@@ -875,22 +641,6 @@ def build_pomodoro(page: ft.Page):
         ]),
         theme_name=state["active_theme"], expand=True
     )
-
-    if state["timer_running"]:
-        start_btn.disabled, stop_btn.disabled = True, False
-        selected_task = state["selected_task"]
-        active_color = _get_task_color(selected_task, data=data_now)
-        if state["current_mode"] == "Focus":
-            timer_text.color = active_color
-            status_badge.value = "Status: Continuing Focus Pool... 🎯"
-        elif state["current_mode"] == "Short Break":
-            timer_text.color = "#FF1744"
-            status_badge.value = "Status: Auto Short Break! ⚡"
-            start_btn.visible, stop_btn.visible, skip_break_btn.visible = False, False, True
-        else:
-            timer_text.color = "#D500F9"
-            status_badge.value = "Status: Auto Long Break! ☕"
-            start_btn.visible, stop_btn.visible, skip_break_btn.visible = False, False, True
 
     # Restore ambient audio if it was active before a tab switch.
     if state["sound_enabled"] and _ambient["audio"] is None:
@@ -909,32 +659,9 @@ def build_pomodoro(page: ft.Page):
             )
     # ────────────────────────────────────────────────────────────────────────
 
-    toggle_inputs(disabled=state["timer_running"])
-    update_timer_display()
-
-    # ── Part 7 Change B: Real-time clock async loop ──────────────────────────
-    async def real_clock_tick():
-        """Updates the real-time clock every second, independent of the timer."""
-        while True:
-            await asyncio.sleep(1)
-            try:
-                real_clock_text.value = datetime.now().strftime("%H:%M:%S")
-                real_clock_text.update()
-            except Exception:
-                break   # widget disposed — stop loop
-
-    # Start real-time clock (runs independently of the focus timer)
-    try:
-        page.run_task(real_clock_tick)
-    except Exception:
-        pass
-    # ────────────────────────────────────────────────────────────────────────
-
-    def toggle_timer():
-        if state["timer_running"]:
-            stop_timer(None)
-        else:
-            start_timer(None)
+    # Draw the current state, then let the controller's loop keep it current.
+    render()
+    controller.attach(page, _View(render, show_durations, refresh_analytics_display))
 
     main_page_layout = ft.Row([
         ft.Column([
@@ -942,7 +669,7 @@ def build_pomodoro(page: ft.Page):
             task_dropdown,
             sound_row,
             ft.Container(
-                content=ft.Row([focus_input, short_break_input, long_break_input, interval_input], spacing=8, alignment=ft.MainAxisAlignment.CENTER),
+                content=ft.Row(list(duration_inputs.values()), spacing=6, alignment=ft.MainAxisAlignment.CENTER),
                 padding=ft.Padding(top=5, right=0, bottom=5, left=0)
             ),
             left_timer_card
@@ -972,4 +699,4 @@ def build_pomodoro(page: ft.Page):
         ], expand=True, spacing=10)
     ], expand=True)
 
-    return main_page_layout, toggle_timer
+    return main_page_layout, controller.toggle

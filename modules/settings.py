@@ -10,6 +10,7 @@ from .color_palette import (
 from .file_dialogs import pick_save_path, pick_open_file, pick_image
 from .flet_compat import close_dialog, show_dialog, show_snackbar
 from .glass_theme import GLASS_THEMES, DEFAULT_OPACITY
+from .pomodoro.controller import forget_logged_focus
 
 
 # ── Shared swatch-picker factory ──────────────────────────────────────────────
@@ -831,6 +832,7 @@ def build_settings(page: ft.Page):
     def save_default_durations(e):
         try:
             focus_val    = float(focus_default_field.value)    if focus_default_field.value    else 150
+            sprint_val   = float(sprint_default_field.value)   if sprint_default_field.value   else 25
             short_val    = float(short_default_field.value)    if short_default_field.value    else 5
             long_val     = float(long_default_field.value)     if long_default_field.value     else 15
             interval_val = int(interval_default_field.value)   if interval_default_field.value else 3
@@ -839,6 +841,7 @@ def build_settings(page: ft.Page):
         dm.save_settings({
             "default_durations": {
                 "focus":    focus_val,
+                "sprint":   sprint_val,
                 "short":    short_val,
                 "long":     long_val,
                 "interval": interval_val,
@@ -846,8 +849,15 @@ def build_settings(page: ft.Page):
         })
 
     focus_default_field = ft.TextField(
-        label="Work (Min)",
+        label="Total (Min)",
         value=str(default_durations.get("focus", 150)),
+        width=110,
+        on_change=save_default_durations,
+        on_blur=save_default_durations,
+    )
+    sprint_default_field = ft.TextField(
+        label="Sprint (Min)",
+        value=str(default_durations.get("sprint", 25)),
         width=110,
         on_change=save_default_durations,
         on_blur=save_default_durations,
@@ -879,13 +889,15 @@ def build_settings(page: ft.Page):
             [
                 ft.Text("Pomodoro defaults", size=16, weight=ft.FontWeight.W_600),
                 ft.Text(
-                    "Starting values for the Pomodoro timer's configuration fields.",
+                    "Starting values for the Pomodoro timer. Total is the focus time for a "
+                    "whole session; it is split into sprints.",
                     size=13,
                     color="grey600",
                 ),
                 ft.Row(
                     [
                         focus_default_field,
+                        sprint_default_field,
                         short_default_field,
                         long_default_field,
                         interval_default_field,
@@ -904,8 +916,10 @@ def build_settings(page: ft.Page):
     def _do_clear_focus_logs() -> None:
         data = dm.load_data()
         data["focus_logs"] = []
+        data["focus_sessions"] = []
         data["hourly_task_distribution"] = {}
         dm.save_data(data)
+        forget_logged_focus()   # a sprint in progress must not bring them back
         show_snackbar(page, "Focus logs cleared.")
 
     def clear_focus_logs(e):

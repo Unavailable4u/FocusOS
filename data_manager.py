@@ -29,6 +29,12 @@ Data integrity guarantees (fix 02):
     len()+1 scheme) and removes focus minutes that were counted twice.
   * Expense amounts go through parse_amount(): finite, positive, 2 decimals.
   * Deleting a category moves its expenses to "Other"; it never deletes them.
+
+Focus sessions (fix 04):
+  * The Pomodoro timer stores one record per sprint in focus_sessions, through
+    save_focus_session().
+  * focus_logs and hourly_task_distribution are derived from that record and
+    updated in the same write, so saving a session again never counts it twice.
 """
 
 import csv
@@ -43,7 +49,7 @@ import tempfile
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 log = logging.getLogger("focusos.data")
 
@@ -139,6 +145,7 @@ def _default_data() -> dict:
         "expenses": [],
         "categories": ["Study", "Food", "Transport", "Other"],
         "focus_logs": [],
+        "focus_sessions": [],   # one record per Pomodoro sprint
         "hourly_focus": {},
         "hourly_task_distribution": {},
         "budgets": {},          # legacy/deprecated — see set_category_budget()
@@ -831,32 +838,133 @@ def get_budgets() -> dict:
 
 # ── Focus logging ─────────────────────────────────────────────────────────────
 
+def _add_to_distribution(data: dict, day: str, hour: int, task: str, minutes: int) -> None:
+    """Adds *minutes* (negative to remove) to one hourly_task_distribution cell."""
+    distribution = data.setdefault("hourly_task_distribution", {})
+    if day not in distribution:
+        if minutes <= 0:
+            return
+        distribution[day] = {str(h): {} for h in range(24)}
+    task_map = distribution[day].setdefault(str(hour), {})
+    total = task_map.get(task, 0) + int(minutes)
+    if total > 0:
+        task_map[task] = total
+    else:
+        task_map.pop(task, None)
+
+
 # BUG 6 FIX: log_focus now also writes to hourly_task_distribution
 def log_focus(task_title, duration_minutes):
-    data = load_data()
-    now   = datetime.now()
-    today = now.strftime("%Y-%m-%d")
-    hour  = now.hour
+    with _lock:
+        data = load_data()
+        now   = datetime.now()
+        today = now.strftime("%Y-%m-%d")
+        hour  = now.hour
 
-    new_log = {
-        "date": today,
-        "hour": hour,
-        "duration": int(duration_minutes),
-        "task": task_title
-    }
-    data["focus_logs"].append(new_log)
+        data["focus_logs"].append({
+            "date": today,
+            "hour": hour,
+            "duration": int(duration_minutes),
+            "task": task_title
+        })
+        _add_to_distribution(data, today, hour, task_title, int(duration_minutes))
+        save_data(data)
 
-    if "hourly_task_distribution" not in data:
-        data["hourly_task_distribution"] = {}
-    if today not in data["hourly_task_distribution"]:
-        data["hourly_task_distribution"][today] = {str(h): {} for h in range(24)}
-    hour_str = str(hour)
-    if hour_str not in data["hourly_task_distribution"][today]:
-        data["hourly_task_distribution"][today][hour_str] = {}
-    task_map = data["hourly_task_distribution"][today][hour_str]
-    task_map[task_title] = task_map.get(task_title, 0) + int(duration_minutes)
 
-    save_data(data)
+# ── Focus sessions (fix 04) ───────────────────────────────────────────────────
+
+def session_minutes(session: dict) -> list[tuple[str, int, int]]:
+    """
+    Splits a session into whole minutes per clock hour: [(date, hour, minutes)].
+
+    A finished session is rounded to the nearest minute; one still
+    "in_progress" counts only completed minutes. The parts always add up to
+    that total, however the sprint was split by pauses and hour boundaries.
+    """
+    buckets: dict[tuple[str, int], float] = {}
+    for segment in session.get("segments", []):
+        moment = datetime.fromisoformat(segment["start"])
+        left = float(segment["seconds"])
+        while left > 1e-6:
+            next_hour = moment.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+            part = min(left, (next_hour - moment).total_seconds())
+            key = (moment.strftime("%Y-%m-%d"), moment.hour)
+            buckets[key] = buckets.get(key, 0.0) + part
+            moment += timedelta(seconds=part)
+            left -= part
+
+    if not buckets:
+        return []
+    seconds = round(sum(buckets.values()), 2)
+    if session.get("status") == "in_progress":
+        total = int(seconds // 60)
+    else:
+        total = int((seconds + 30) // 60)
+
+    result, running, given = [], 0.0, 0
+    keys = list(buckets)
+    for index, key in enumerate(keys):
+        running += buckets[key]
+        upto = total if index == len(keys) - 1 else min(total, int(round(running, 2) // 60))
+        if upto > given:
+            result.append((key[0], key[1], upto - given))
+            given = upto
+    return result
+
+
+def save_focus_session(session: dict) -> int:
+    """
+    Inserts or replaces one Pomodoro sprint (matched by session["id"]) and
+    brings focus_logs and hourly_task_distribution in line with it, all in one
+    write. Saving the same session again never counts its minutes twice.
+
+    A session worth less than one minute is not stored. Returns the minutes
+    credited.
+    """
+    session_id = session["id"]
+    task = session["task"]
+    parts = session_minutes(session)
+    rows = [{"date": day, "hour": hour, "duration": minutes, "task": task,
+             "session_id": session_id} for day, hour, minutes in parts]
+
+    with _lock:
+        data = load_data()
+        logs = data["focus_logs"]
+        old_rows = [r for r in logs
+                    if isinstance(r, dict) and r.get("session_id") == session_id]
+        sessions = data["focus_sessions"]
+        index = next((i for i, item in enumerate(sessions)
+                      if isinstance(item, dict) and item.get("id") == session_id), None)
+
+        if not rows and not old_rows and index is None:
+            return 0
+
+        for row in old_rows:
+            _add_to_distribution(data, row["date"], row["hour"], row["task"], -row["duration"])
+        data["focus_logs"] = [r for r in logs
+                              if not (isinstance(r, dict) and r.get("session_id") == session_id)]
+        for row in rows:
+            data["focus_logs"].append(row)
+            _add_to_distribution(data, row["date"], row["hour"], task, row["duration"])
+
+        if not rows:
+            if index is not None:
+                del sessions[index]
+        elif index is None:
+            sessions.append(dict(session))
+        else:
+            sessions[index] = dict(session)
+        save_data(data)
+
+    return sum(row["duration"] for row in rows)
+
+
+def get_focus_sessions(date_str: str | None = None) -> list:
+    """Stored sprints, newest first, optionally only those starting on *date_str*."""
+    sessions = load_data().get("focus_sessions", [])
+    if date_str:
+        sessions = [s for s in sessions if str(s.get("start", "")).startswith(date_str)]
+    return sorted(sessions, key=lambda s: s.get("start", ""), reverse=True)
 
 
 # ── Settings helpers ──────────────────────────────────────────────────────────
@@ -981,7 +1089,7 @@ def backup_data(dest_path: str) -> None:
 # Expected container type for each known top-level key.
 _KEY_TYPES = {
     "tasks": list, "expenses": list, "categories": list, "focus_logs": list,
-    "journal": list, "pomodoro_notes": list, "hourly_focus": dict,
+    "journal": list, "pomodoro_notes": list, "focus_sessions": list, "hourly_focus": dict,
     "hourly_task_distribution": dict, "budgets": dict, "settings": dict, "goals": dict,
 }
 
@@ -1154,11 +1262,12 @@ def get_category_budget(category: str) -> float:
 
 # ── Pomodoro-notes helpers ────────────────────────────────────────────────────
 
-def add_pomodoro_note(task_title: str, note: str) -> dict:
+def add_pomodoro_note(task_title: str, note: str, session_id: str | None = None) -> dict:
     """
     Appends a post-session note to data["pomodoro_notes"] and returns it.
 
-    Stored shape: {"date": "YYYY-MM-DD", "time": "HH:MM", "task": str, "note": str}
+    Stored shape: {"date": "YYYY-MM-DD", "time": "HH:MM", "task": str, "note": str},
+    plus "session_id" when the note belongs to a stored focus session.
     """
     data = load_data()
     if "pomodoro_notes" not in data:
@@ -1170,6 +1279,8 @@ def add_pomodoro_note(task_title: str, note: str) -> dict:
         "task": task_title,
         "note": note,
     }
+    if session_id:
+        record["session_id"] = session_id
     data["pomodoro_notes"].append(record)
     save_data(data)
     return record

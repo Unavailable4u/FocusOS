@@ -9,7 +9,9 @@ if ROOT_DIR not in sys.path:
     sys.path.append(ROOT_DIR)
 
 from modules.pomodoro.pomodoro import build_pomodoro
-import modules.pomodoro.pomodoro as pomodoro_module
+from modules.pomodoro import controller as pomodoro_controller
+from modules import shortcuts
+from modules.flet_compat import show_snackbar
 from modules.tasks import build_tasks
 from modules.expenses import build_expenses
 from modules.expenses.engine import load_expense_data
@@ -65,6 +67,7 @@ def main(page: ft.Page):
     # ── Navigation core ───────────────────────────────────────────────────────
     def _navigate_to(index: int):
         """Build and display the page for *index*; update the rail highlight."""
+        _leave_page()
         try:
             if index == 0:
                 # Build the dashboard layout but do NOT let it self-paint yet.
@@ -75,7 +78,6 @@ def main(page: ft.Page):
                 # Now that widgets are mounted, trigger the first paint.
                 if hasattr(layout, "refresh"):
                     layout.refresh()
-                _pomodoro_toggle["fn"] = None
                 # Return early — content_area is already updated above.
                 return
 
@@ -85,17 +87,13 @@ def main(page: ft.Page):
                 _pomodoro_toggle["fn"] = toggle_fn
             elif index == 2:
                 content_area.content = build_tasks(page, on_focus_task=switch_to_pomodoro_with_task)
-                _pomodoro_toggle["fn"] = None
             elif index == 3:
                 content_area.content = build_expenses(page)
-                _pomodoro_toggle["fn"] = None
             elif index == 4:
                 content_area.content = build_journal(page)
-                _pomodoro_toggle["fn"] = None
             elif index == 5:
                 try:
                     content_area.content = build_settings(page)
-                    _pomodoro_toggle["fn"] = None
                 except Exception:
                     err = traceback.format_exc()
                     print(">>> EXCEPTION in settings build:")
@@ -118,47 +116,25 @@ def main(page: ft.Page):
     def switch_to_pomodoro_with_task(task_title: str):
         """
         Called by the "Focus on this" button on a task tile (modules/tasks.py).
-        Stashes *task_title* on the Pomodoro module's session dict so that the
-        next build_pomodoro() call pre-selects it in task_dropdown, then
-        switches to the Pomodoro tab via the same _navigate_to() path the
-        sidebar rail itself uses — this keeps the spacebar-toggle wiring
-        (_pomodoro_toggle["fn"]) and the existing error handling intact
-        instead of duplicating that logic here.
-
-        Reads/writes pomodoro_module._global_timer_session as a module
-        attribute (not a name imported directly from the module) so this
-        always sees the live dict even if build_pomodoro() hasn't run yet
-        this session — `from modules.pomodoro.pomodoro import
-        _global_timer_session` would instead capture whatever value that
-        name held at import time (typically None, before the first
-        build_pomodoro() call), and keep pointing at that stale value
-        forever, even after build_pomodoro() replaces it with the real dict.
+        Selects *task_title* on the Pomodoro timer, then switches to that tab
+        through the same _navigate_to() path the sidebar rail uses, which keeps
+        the spacebar wiring and error handling in one place.
         """
-        if pomodoro_module._global_timer_session is None:
-            # Mirrors the default shape build_pomodoro() itself creates on
-            # first run — needed here only so there's a dict to stash the
-            # pending selection into before build_pomodoro() has run once.
-            pomodoro_module._global_timer_session = {
-                "timer_running": False,
-                "current_mode": "Focus",
-                "total_focus_remaining": 25 * 60,
-                "current_segment_elapsed": 0,
-                "break_time_remaining": 0,
-                "completed_sprints": 0,
-                "active_view": "Bars",
-                "active_theme": "Glass Cyan",
-                "selected_task": "General Study",
-                "live_timer_text": None,
-                "live_progress_bar": None,
-                "sound_enabled": False,
-                "sound_src": "None",
-                "pending_task_selection": None,
-            }
-        pomodoro_module._global_timer_session["pending_task_selection"] = task_title
+        applied = pomodoro_controller.request_task(task_title)
 
         sidebar_rail.selected_index = 1
         sidebar_rail.update()
         _navigate_to(1)
+
+        if not applied:
+            show_snackbar(page, f"A sprint is in progress. \"{task_title}\" is next; "
+                                "press Reset to switch now.", duration=5000)
+
+    def _leave_page():
+        """Forget everything that belongs to the page about to be replaced."""
+        pomodoro_controller.detach_view()
+        shortcuts.release_focus()
+        _pomodoro_toggle["fn"] = None
 
     # ── Navigation handler (rail on_change) ───────────────────────────────────
     def nav_change(e):
@@ -171,10 +147,11 @@ def main(page: ft.Page):
         shift = e.shift
         alt   = e.alt
 
-        # Ignore modified Space presses — only bare Space.
+        # Ignore modified Space presses — only bare Space, and never while the
+        # user is typing in a text field or answering a dialog.
         if key == " " and not ctrl and not shift and not alt:
             fn = _pomodoro_toggle.get("fn")
-            if fn is not None:
+            if fn is not None and shortcuts.spacebar_allowed(page):
                 fn()
             return
 
@@ -245,6 +222,7 @@ def main(page: ft.Page):
             task_titles = []
 
         if any(needle in title.lower() for title in task_titles):
+            _leave_page()
             sidebar_rail.selected_index = 2
             content_area.content = build_tasks(page, initial_query=query, on_focus_task=switch_to_pomodoro_with_task)
             content_area.update()
@@ -259,6 +237,7 @@ def main(page: ft.Page):
             expense_titles = []
 
         if any(needle in title.lower() for title in expense_titles):
+            _leave_page()
             sidebar_rail.selected_index = 3
             content_area.content = build_expenses(page, initial_query=query)
             content_area.update()
@@ -278,6 +257,7 @@ def main(page: ft.Page):
         content_padding=ft.Padding(8, 4, 8, 4),
         on_submit=global_search_submit,
     )
+    shortcuts.track_focus(global_search_field)
 
     sidebar_search = ft.Container(
         content=ft.Column([global_search_field, global_search_feedback], spacing=2),
@@ -385,14 +365,18 @@ def main(page: ft.Page):
     page.overlay.append(mini_timer_stack)
 
     def refresh_mini_timer():
-        from modules.pomodoro.pomodoro import get_mini_timer_text
-        text, visible = get_mini_timer_text()
+        # Called by the Pomodoro controller's loop; redraws only on a change.
+        text, visible = pomodoro_controller.get_mini_timer_text()
+        if (text, visible) == (mini_timer_text.value, mini_timer_pill.visible):
+            return
         mini_timer_text.value = text
         mini_timer_pill.visible = visible
         try:
             mini_timer_pill.update()
-        except Exception:
+        except RuntimeError:  # not mounted yet
             pass
+
+    pomodoro_controller.add_listener(refresh_mini_timer)
 
     # ── Data recovery / migration notice (fix 01) ─────────────────────────────
     # data_manager never overwrites a damaged data.json; it restores the newest
@@ -420,16 +404,15 @@ def main(page: ft.Page):
             actions_alignment=ft.MainAxisAlignment.END,
         ))
 
-    async def _poll_mini_timer():
+    async def _poll_recovery_notice():
         while True:
             await asyncio.sleep(1)
-            refresh_mini_timer()
             try:
                 show_recovery_notice_if_any()
             except Exception:
                 traceback.print_exc()
 
-    page.run_task(_poll_mini_timer)
+    page.run_task(_poll_recovery_notice)
     # ── End mini-timer overlay ────────────────────────────────────────────────
 
     # ── Post-mount startup ────────────────────────────────────────────────────
