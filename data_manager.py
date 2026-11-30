@@ -18,11 +18,23 @@ Storage guarantees (fix 01 - safe storage):
     backup is restored. pop_recovery_notice() tells the UI what happened.
   * A legacy data.json sitting next to the app (or in the launch folder)
     is migrated into the data folder on first run.
+
+Data integrity guarantees (fix 02):
+  * Tasks and expenses carry a stable UUID "id". Nothing is ever looked up by
+    list position or by len(list) + 1.
+  * Focus minutes are written once, by log_focus(), to both focus_logs and
+    hourly_task_distribution.
+  * repair_data_integrity() runs at startup and after a restore. It gives
+    every task/expense a unique id (fixing the duplicate ids caused by the old
+    len()+1 scheme) and removes focus minutes that were counted twice.
+  * Expense amounts go through parse_amount(): finite, positive, 2 decimals.
+  * Deleting a category moves its expenses to "Other"; it never deletes them.
 """
 
 import csv
 import json
 import logging
+import math
 import os
 import shutil
 import subprocess
@@ -30,6 +42,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from datetime import datetime
 
 log = logging.getLogger("focusos.data")
@@ -294,6 +307,7 @@ def _recover(reason: str) -> dict:
             data = _ensure_shape(_read_json(candidate))
         except (OSError, ValueError):
             continue
+        _repair_in_memory(data)
         _write_json_atomic(DATA_FILE, data)
         stamp = datetime.fromtimestamp(os.path.getmtime(candidate)).strftime("%Y-%m-%d %H:%M")
         msg = (f"Your data file was {reason}. FocusOS restored the backup "
@@ -332,7 +346,9 @@ def _migrate_legacy_file() -> None:
         return
 
     _, legacy_path, data = max(found, key=lambda item: item[0])
-    _write_json_atomic(DATA_FILE, _ensure_shape(data))
+    data = _ensure_shape(data)
+    _repair_in_memory(data)
+    _write_json_atomic(DATA_FILE, data)
     try:
         os.replace(legacy_path, legacy_path + ".migrated")
     except OSError:
@@ -428,6 +444,10 @@ def initialize_db():
     # goals["category_budgets"], which is now the single source of truth.
     _migrate_legacy_budgets()
 
+    # Fix 02: unique ids for tasks/expenses, and undo the double-counted focus
+    # minutes written by earlier versions. Idempotent; writes only on change.
+    repair_data_integrity()
+
 
 def _migrate_legacy_budgets() -> None:
     """
@@ -461,18 +481,202 @@ def _migrate_legacy_budgets() -> None:
     save_data(data)
 
 
+# ── Data integrity (fix 02) ───────────────────────────────────────────────────
+
+MAX_AMOUNT = 1_000_000_000_000   # sanity cap: rejects typos like 1e30
+
+
+def _new_id() -> str:
+    return uuid.uuid4().hex
+
+
+def _repair_ids(items) -> tuple[int, int]:
+    """
+    Makes every dict in *items* carry a unique, non-empty string "id".
+
+    Old versions used len(tasks) + 1, which hands out an id that is already in
+    use after any delete. Integer ids, missing ids and repeats are all replaced
+    with a fresh UUID; string ids that are already unique are kept.
+
+    Returns (records_changed, records_that_shared_an_id_with_another).
+    """
+    if not isinstance(items, list):
+        return 0, 0
+    kept, raw_seen = set(), set()
+    changed = duplicates = 0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        current = item.get("id")
+        try:
+            repeated = current in raw_seen
+            if current is not None:
+                raw_seen.add(current)
+        except TypeError:            # unhashable junk (list/dict) as an id
+            repeated = False
+        if repeated:
+            duplicates += 1
+        if isinstance(current, str) and current and current not in kept:
+            kept.add(current)
+            continue
+        new_id = _new_id()
+        while new_id in kept:
+            new_id = _new_id()
+        item["id"] = new_id
+        kept.add(new_id)
+        changed += 1
+    return changed, duplicates
+
+
+def _repair_double_counted_focus(data: dict) -> int:
+    """
+    Earlier versions wrote every focused minute twice into
+    hourly_task_distribution (log_focus() plus a second helper in the Pomodoro
+    page), while focus_logs got it once. focus_logs is the reliable side, so
+    each (date, hour, task) cell in the distribution is capped at what
+    focus_logs says was logged for that cell. Cells with no matching log are
+    left alone. Running it again changes nothing.
+
+    Returns the number of minutes removed.
+    """
+    logs = data.get("focus_logs")
+    dist = data.get("hourly_task_distribution")
+    if not isinstance(logs, list) or not isinstance(dist, dict):
+        return 0
+
+    logged: dict[tuple[str, str, str], int] = {}
+    for rec in logs:
+        if not isinstance(rec, dict):
+            continue
+        try:
+            key = (str(rec["date"]), str(int(rec["hour"])), str(rec["task"]))
+            minutes = int(rec["duration"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        logged[key] = logged.get(key, 0) + minutes
+
+    removed = 0
+    for (day, hour, task), total in logged.items():
+        if total <= 0:
+            continue
+        day_map = dist.get(day)
+        cell = day_map.get(hour) if isinstance(day_map, dict) else None
+        if not isinstance(cell, dict):
+            continue
+        current = cell.get(task)
+        if isinstance(current, (int, float)) and not isinstance(current, bool) and current > total:
+            removed += int(round(current - total))
+            cell[task] = total
+    return removed
+
+
+def _repair_in_memory(data: dict) -> dict:
+    """Applies every fix-02 repair to *data*. Returns a summary of what changed."""
+    task_changed, task_dupes = _repair_ids(data.get("tasks"))
+    exp_changed, _ = _repair_ids(data.get("expenses"))
+    focus_removed = _repair_double_counted_focus(data)
+    return {
+        "task_ids_changed": task_changed,
+        "task_duplicates": task_dupes,
+        "expense_ids_changed": exp_changed,
+        "focus_minutes_removed": focus_removed,
+        "changed": bool(task_changed or exp_changed or focus_removed),
+    }
+
+
+def repair_data_integrity() -> dict:
+    """
+    Repairs data.json in place if it needs it: unique task/expense ids and
+    double-counted focus minutes. Safe to call any time; does nothing (and
+    writes nothing) when the data is already clean.
+
+    Before the first change it copies the current file to
+    backups/pre-repair-02-<timestamp>.json. Returns the summary dict from
+    _repair_in_memory().
+    """
+    with _lock:
+        if not os.path.exists(DATA_FILE) and not _backup_candidates():
+            return _repair_in_memory(_default_data())
+        data = load_data()
+        summary = _repair_in_memory(data)
+        if not summary["changed"]:
+            return summary
+        if os.path.exists(DATA_FILE):
+            try:
+                create_snapshot("pre-repair-02")
+            except OSError:
+                log.exception("Could not snapshot before repair")
+        save_data(data)
+
+        parts = []
+        if summary["task_duplicates"]:
+            parts.append(f"{summary['task_duplicates']} task(s) shared an ID with another task "
+                         "(so editing or deleting one could change the other). "
+                         "Every task now has its own ID.")
+        if summary["focus_minutes_removed"]:
+            parts.append(f"{summary['focus_minutes_removed']} minute(s) of focus time had been "
+                         "counted twice in your dashboard and per-task totals. "
+                         "They have been corrected.")
+        if parts:
+            _set_notice("FocusOS repaired your data.\n\n" + "\n\n".join(parts) +
+                        "\n\nA copy of your data from before the repair is in the backups folder.")
+    return summary
+
+
+# ── Amount helpers ────────────────────────────────────────────────────────────
+
+def parse_amount(value) -> float:
+    """
+    Turns user input into a valid expense amount.
+
+    Accepts numbers or numeric strings (surrounding spaces and thousands
+    commas are fine). Rejects blank, non-numeric, nan, inf, zero, negative and
+    absurdly large values with a ValueError whose message is fit to show the
+    user. Returns the amount rounded to 2 decimal places.
+    """
+    if isinstance(value, bool) or value is None:
+        raise ValueError("Enter an amount.")
+    if isinstance(value, str):
+        value = value.strip().replace(",", "")
+        if not value:
+            raise ValueError("Enter an amount.")
+    try:
+        amount = float(value)
+    except (TypeError, ValueError):
+        raise ValueError("Enter a valid number.") from None
+    if not math.isfinite(amount):
+        raise ValueError("Enter a valid number.")
+    if amount <= 0:
+        raise ValueError("Amount must be greater than zero.")
+    if amount > MAX_AMOUNT:
+        raise ValueError("That amount is too large.")
+    amount = round(amount, 2)
+    if amount <= 0:
+        raise ValueError("Amount must be at least 0.01.")
+    return amount
+
+
+def format_amount(amount) -> str:
+    """Amount as text for an input box: 12.0 -> '12', 12.75 -> '12.75'."""
+    try:
+        return f"{float(amount):.2f}".rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        return ""
+
+
 # ── Task helpers ──────────────────────────────────────────────────────────────
 
-def add_task(title, quadrant, due_date=None):
+def add_task(title, quadrant, due_date=None, comment=None):
     data = load_data()
-    task_id = len(data["tasks"]) + 1 if data["tasks"] else 1
     new_task = {
-        "id": task_id,
+        "id": _new_id(),
         "title": title,
         "quadrant": int(quadrant),
         "completed": False,
         "due_date": due_date  # Optional "YYYY-MM-DD" string, or None
     }
+    if comment:
+        new_task["comment"] = comment
     data["tasks"].append(new_task)
     save_data(data)
     return new_task
@@ -481,52 +685,67 @@ def add_task(title, quadrant, due_date=None):
 def toggle_task_completion(task_id):
     data = load_data()
     for task in data["tasks"]:
-        if task["id"] == task_id:
+        if task.get("id") == task_id:
             task["completed"] = not task["completed"]
-            break
-    save_data(data)
+            save_data(data)
+            return True
+    return False
 
 
 # ── Expense helpers ───────────────────────────────────────────────────────────
 
-# BUG 2 FIX: add_expense now saves the "date" field
-def add_expense(title, amount, category):
+def add_expense(title, amount, category, date=None):
+    """
+    Adds an expense with a fresh unique id and returns it.
+    Raises ValueError (message fit for the user) if *amount* is not valid.
+    *date* is "YYYY-MM-DD"; it defaults to today.
+    """
+    amount = parse_amount(amount)
     data = load_data()
-    if "expenses" not in data:
-        data["expenses"] = []
-
     new_expense = {
+        "id": _new_id(),
         "title": title,
-        "amount": float(amount),
+        "amount": amount,
         "category": category,
-        "date": datetime.now().strftime("%Y-%m-%d")
+        "date": date or datetime.now().strftime("%Y-%m-%d"),
     }
     data["expenses"].append(new_expense)
     save_data(data)
     return new_expense
 
 
-# BUG 5 FIX: update_expense now preserves the original date
-def update_expense(expense_index, new_title, new_amount, new_category, new_date=None):
+def update_expense(expense_id, new_title, new_amount, new_category, new_date=None) -> bool:
+    """
+    Updates the expense with this id, keeping its original date unless
+    *new_date* is given. Returns False if no expense has that id.
+    Raises ValueError if *new_amount* is not valid.
+    """
+    new_amount = parse_amount(new_amount)
     data = load_data()
-    if 0 <= expense_index < len(data.get("expenses", [])):
-        original_date = data["expenses"][expense_index].get(
-            "date", datetime.now().strftime("%Y-%m-%d")
-        )
-        data["expenses"][expense_index] = {
-            "title": new_title,
-            "amount": float(new_amount),
-            "category": new_category,
-            "date": new_date if new_date else original_date
-        }
-        save_data(data)
+    for expense in data.get("expenses", []):
+        if expense.get("id") == expense_id:
+            expense["title"] = new_title
+            expense["amount"] = new_amount
+            expense["category"] = new_category
+            if new_date:
+                expense["date"] = new_date
+            elif not expense.get("date"):
+                expense["date"] = datetime.now().strftime("%Y-%m-%d")
+            save_data(data)
+            return True
+    return False
 
 
-def delete_expense(expense_index):
+def delete_expense(expense_id) -> bool:
+    """Deletes the expense with this id. Returns False if there is none."""
     data = load_data()
-    if 0 <= expense_index < len(data.get("expenses", [])):
-        data["expenses"].pop(expense_index)
-        save_data(data)
+    expenses = data.get("expenses", [])
+    remaining = [e for e in expenses if e.get("id") != expense_id]
+    if len(remaining) == len(expenses):
+        return False
+    data["expenses"] = remaining
+    save_data(data)
+    return True
 
 
 # ── Category management ───────────────────────────────────────────────────────
@@ -544,30 +763,52 @@ def add_custom_category(category_name):
     return False
 
 
-def delete_custom_category(category_name):
+PROTECTED_CATEGORY = "Other"   # fallback bucket; always exists
+
+
+def count_expenses_in_category(category_name) -> int:
+    return sum(1 for e in load_data().get("expenses", [])
+               if e.get("category") == category_name)
+
+
+def delete_custom_category(category_name) -> int:
+    """
+    Deletes a category. Its expenses are kept and moved to "Other".
+
+    Returns how many expenses were moved (0 if the category did not exist).
+    Raises ValueError for "Other", which is the fallback and cannot be deleted.
+    """
+    if category_name == PROTECTED_CATEGORY:
+        raise ValueError(f"'{PROTECTED_CATEGORY}' is the fallback category and cannot be deleted.")
+
     data = load_data()
-    if category_name in data.get("categories", []):
-        data["categories"].remove(category_name)
+    if category_name not in data.get("categories", []):
+        return 0
 
-        for exp in data.get("expenses", []):
-            if exp.get("category") == category_name:
-                exp["category"] = "Other"
+    data["categories"].remove(category_name)
 
-        if "Other" not in data["categories"]:
-            data["categories"].append("Other")
+    moved = 0
+    for exp in data.get("expenses", []):
+        if exp.get("category") == category_name:
+            exp["category"] = PROTECTED_CATEGORY
+            moved += 1
 
-        # Remove budget for deleted category too (goals/category_budgets —
-        # the single source of truth; see set_category_budget()).
-        goals = dict(data.get("goals", {}))
-        category_budgets = dict(goals.get("category_budgets", {}))
-        if category_budgets.pop(category_name, None) is not None:
-            goals["category_budgets"] = category_budgets
-            data["goals"] = goals
+    if PROTECTED_CATEGORY not in data["categories"]:
+        data["categories"].append(PROTECTED_CATEGORY)
 
-        # Remove any color override for deleted category
-        data.get("settings", {}).get("category_color_overrides", {}).pop(category_name, None)
+    # Remove budget for deleted category too (goals/category_budgets —
+    # the single source of truth; see set_category_budget()).
+    goals = dict(data.get("goals", {}))
+    category_budgets = dict(goals.get("category_budgets", {}))
+    if category_budgets.pop(category_name, None) is not None:
+        goals["category_budgets"] = category_budgets
+        data["goals"] = goals
 
-        save_data(data)
+    # Remove any color override for deleted category
+    data.get("settings", {}).get("category_color_overrides", {}).pop(category_name, None)
+
+    save_data(data)
+    return moved
 
 
 # ── Budget management (DEPRECATED — kept only for backward compatibility) ─────
@@ -793,6 +1034,7 @@ def restore_data(src_path: str) -> tuple[bool, str]:
 
     try:
         data = _ensure_shape(_read_json(src_path))
+        _repair_in_memory(data)     # old backups: unique ids, no double-counted focus
         with _lock:
             # Safety net: the data being replaced is kept in backups/.
             create_snapshot("pre-restore")

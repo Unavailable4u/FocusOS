@@ -131,13 +131,8 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
         due_date_value = due_date_text if due_date_text else None
         
         if editing_task_id == -1:
-            dm.add_task(title, quadrant, due_date=due_date_value)
-            if comment_text:
-                data = dm.load_data()
-                tasks = data.get("tasks", [])
-                if tasks:
-                    tasks[-1]["comment"] = comment_text
-                    dm.save_data(data)
+            dm.add_task(title, quadrant, due_date=due_date_value,
+                        comment=comment_text or None)
         else:
             data = dm.load_data()
             tasks = data.get("tasks", [])

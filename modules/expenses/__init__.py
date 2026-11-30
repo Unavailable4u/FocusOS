@@ -22,7 +22,7 @@ def _budget_bar_color(ratio: float) -> str:
 
 
 def build_expenses(page: ft.Page, initial_query: str = None):
-    editing_index        = -1
+    editing_id           = None   # id of the expense being edited, or None
     current_filter_mode  = "Day"
     selected_anchor_date = datetime.now().date()
     currency_symbol      = dm.get_currency_symbol()
@@ -168,13 +168,14 @@ def build_expenses(page: ft.Page, initial_query: str = None):
 
     # ── LOG TRANSACTION ───────────────────────────────────────────────────────
     def add_expense_clicked(e):
-        nonlocal editing_index, selected_anchor_date
-        if not expense_title.value or not expense_amount.value:
+        nonlocal editing_id, selected_anchor_date
+        title = (expense_title.value or "").strip()
+        if not title or not (expense_amount.value or "").strip():
             return
         try:
-            amt = float(expense_amount.value)
-        except ValueError:
-            expense_amount.error_text = "Enter a valid number"
+            amt = dm.parse_amount(expense_amount.value)
+        except ValueError as exc:
+            expense_amount.error_text = str(exc)
             page.update()
             return
 
@@ -185,30 +186,19 @@ def build_expenses(page: ft.Page, initial_query: str = None):
             saved_date_str = datetime.now().strftime("%Y-%m-%d")
             expense_date_input.value = saved_date_str
 
-        data = load_expense_data()
-        if "expenses" not in data:
-            data["expenses"] = []
-
-        if editing_index == -1:
-            data["expenses"].append({
-                "title":    expense_title.value,
-                "amount":   amt,
-                "category": category_dropdown.value,
-                "date":     saved_date_str,
-            })
+        if editing_id is None:
+            dm.add_expense(title, amt, category_dropdown.value, date=saved_date_str)
         else:
-            if 0 <= editing_index < len(data["expenses"]):
-                data["expenses"][editing_index] = {
-                    "title":    expense_title.value,
-                    "amount":   amt,
-                    "category": category_dropdown.value,
-                    "date":     saved_date_str,
-                }
-            editing_index   = -1
+            # Edits are matched by id, never by list position.
+            found = dm.update_expense(editing_id, title, amt,
+                                      category_dropdown.value, new_date=saved_date_str)
+            if not found:
+                # Deleted while it was being edited: keep what the user typed.
+                dm.add_expense(title, amt, category_dropdown.value, date=saved_date_str)
+            editing_id      = None
             submit_btn.text = "Log Transaction"
             submit_btn.icon = ft.Icons.MONETIZATION_ON_ROUNDED
 
-        save_expense_data(data)
         expense_title.value       = ""
         expense_amount.value      = ""
         expense_amount.error_text = None
@@ -395,14 +385,14 @@ def build_expenses(page: ft.Page, initial_query: str = None):
             item_rows = []
 
             for original_idx, item in items:
-                def make_edit_handler(index=original_idx, t=item["title"],
+                def make_edit_handler(expense_id=item.get("id"), t=item["title"],
                                       a=item["amount"], c=item["category"],
                                       d=item.get("date", "")):
                     def handle(e):
-                        nonlocal editing_index
-                        editing_index            = index
+                        nonlocal editing_id
+                        editing_id               = expense_id
                         expense_title.value      = t
-                        expense_amount.value     = str(int(a))
+                        expense_amount.value     = dm.format_amount(a)
                         category_dropdown.value  = c
                         expense_date_input.value = d
                         submit_btn.text          = "Save Modifications"
@@ -410,12 +400,12 @@ def build_expenses(page: ft.Page, initial_query: str = None):
                         page.update()
                     return handle
 
-                def make_delete_handler(index=original_idx):
+                def make_delete_handler(expense_id=item.get("id")):
                     def handle(e):
-                        data_del = load_expense_data()
-                        if 0 <= index < len(data_del.get("expenses", [])):
-                            data_del["expenses"].pop(index)
-                            save_expense_data(data_del)
+                        nonlocal editing_id
+                        dm.delete_expense(expense_id)
+                        if editing_id == expense_id:
+                            editing_id = None
                         refresh_expense_view()
                     return handle
 
@@ -579,18 +569,50 @@ def build_expenses(page: ft.Page, initial_query: str = None):
             refresh_expense_view()
 
     def delete_cat_trigger(e):
-        if manage_cat_dropdown.value:
-            target_cat = manage_cat_dropdown.value
-            data = load_expense_data()
-            if target_cat in data.get("categories", []):
-                data["categories"].remove(target_cat)
-                data["expenses"] = [exp for exp in data.get("expenses", [])
-                                    if exp.get("category") != target_cat]
-                save_expense_data(data)
-                # Budget cleanup goes through the same goals/category_budgets
-                # path as every other budget write — keeps storage unified.
-                dm.set_category_budget(target_cat, 0)
+        target_cat = manage_cat_dropdown.value
+        if not target_cat:
+            return
+
+        def close_dialog(_=None):
+            page.pop_dialog()
+
+        if target_cat == dm.PROTECTED_CATEGORY:
+            page.show_dialog(ft.AlertDialog(
+                title=ft.Text(f"'{target_cat}' can't be deleted"),
+                content=ft.Text(f"'{target_cat}' is the fallback category that holds "
+                                "expenses from deleted categories."),
+                actions=[ft.FilledButton("OK", on_click=close_dialog)],
+                actions_alignment=ft.MainAxisAlignment.END,
+            ))
+            return
+
+        count = dm.count_expenses_in_category(target_cat)
+        if count:
+            plural  = "expense" if count == 1 else "expenses"
+            message = (f"{count} {plural} in '{target_cat}' will be kept and moved to "
+                       f"'{dm.PROTECTED_CATEGORY}'. Its budget, if any, will be removed.")
+        else:
+            message = (f"'{target_cat}' has no expenses. Its budget, if any, "
+                       "will be removed.")
+
+        def confirm_delete(_):
+            page.pop_dialog()
+            try:
+                dm.delete_custom_category(target_cat)   # moves expenses to Other
+            except ValueError:
+                pass
             refresh_expense_view()
+
+        page.show_dialog(ft.AlertDialog(
+            modal=True,
+            title=ft.Text(f"Delete category '{target_cat}'?"),
+            content=ft.Text(message),
+            actions=[
+                ft.TextButton("Cancel", on_click=close_dialog),
+                ft.FilledButton("Delete category", on_click=confirm_delete),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        ))
 
     def toggle_settings_drawer(e):
         settings_compartment.visible = not settings_compartment.visible

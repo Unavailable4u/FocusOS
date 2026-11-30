@@ -184,8 +184,8 @@ def build_pomodoro(page: ft.Page):
                     state["current_segment_elapsed"] += 1
                     if state["current_segment_elapsed"] % 60 == 0:
                         selected_task = state["selected_task"]
+                        # log_focus() writes focus_logs AND hourly_task_distribution.
                         dm.log_focus(selected_task, 1)
-                        log_hourly_metric(datetime.now().hour, selected_task, 1)
                         refresh_analytics_display()
                     update_timer_display()
                     if state["current_segment_elapsed"] >= 25 * 60 and state["total_focus_remaining"] > 0:
@@ -452,21 +452,6 @@ def build_pomodoro(page: ft.Page):
             focus_input.update(); short_break_input.update(); long_break_input.update(); interval_input.update()
         except Exception:
             pass
-
-    def log_hourly_metric(hour, task_name, minutes):
-        data = dm.load_data()
-        if "hourly_task_distribution" not in data:
-            data["hourly_task_distribution"] = {}
-        today = datetime.now().strftime("%Y-%m-%d")
-        if today not in data["hourly_task_distribution"]:
-            data["hourly_task_distribution"][today] = {str(h): {} for h in range(24)}
-        hour_str = str(hour)
-        if hour_str not in data["hourly_task_distribution"][today]:
-            data["hourly_task_distribution"][today][hour_str] = {}
-        if task_name not in data["hourly_task_distribution"][today][hour_str]:
-            data["hourly_task_distribution"][today][hour_str][task_name] = 0
-        data["hourly_task_distribution"][today][hour_str][task_name] += minutes
-        dm.save_data(data)
 
     def calculate_total_daily_focus(data):
         distribution = data.get("hourly_task_distribution", {})
