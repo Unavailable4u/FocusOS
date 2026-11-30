@@ -36,6 +36,11 @@ GLASS_THEMES = {
 DEFAULT_THEME   = "Glass Cyan"
 DEFAULT_OPACITY = 0.45   # matches the original Cyan base alpha
 
+# Runtime state — updated by set_active_glass_theme() from Settings so changes
+# take effect immediately without a page reload.
+_active_theme_name: str   = DEFAULT_THEME
+_active_opacity:    float = DEFAULT_OPACITY
+
 
 # ── Wallpaper hook ────────────────────────────────────────────────────────────
 
@@ -94,8 +99,10 @@ def _set_alpha(rgba_str: str, alpha: float) -> str:
 
 def get_active_glass_theme() -> dict:
     """
-    Reads ``data_manager.get_settings()`` and returns the resolved
-    ``{"card_bg": ..., "border": ...}`` dict for the active theme.
+    Returns the resolved ``{"card_bg": ..., "border": ...}`` dict for the
+    active theme.  Module-level ``_active_theme_name`` / ``_active_opacity``
+    take priority (set live by Settings); settings storage is the fallback so
+    the correct theme is picked up on cold start.
 
     Settings keys consumed
     ----------------------
@@ -112,10 +119,10 @@ def get_active_glass_theme() -> dict:
     except Exception:
         settings = {}
 
-    theme_name = settings.get("glass_theme", DEFAULT_THEME)
+    theme_name = _active_theme_name or settings.get("glass_theme", DEFAULT_THEME)
     theme      = GLASS_THEMES.get(theme_name, GLASS_THEMES[DEFAULT_THEME])
 
-    opacity = settings.get("glass_opacity", None)
+    opacity = _active_opacity or settings.get("glass_opacity", None)
 
     if opacity is not None:
         try:
@@ -128,6 +135,18 @@ def get_active_glass_theme() -> dict:
         card_bg = theme["card_bg"]
 
     return {"card_bg": card_bg, "border": theme["border"]}
+
+
+def set_active_glass_theme(theme_name: str, opacity: float = DEFAULT_OPACITY) -> None:
+    """
+    Push a theme + opacity change into the running app's glass system.
+    Called from Settings so changes take effect without a page reload.
+    Cards built with create_glass_card(theme_name=None) will pick up the new
+    values on their next repaint / page.update() call.
+    """
+    global _active_theme_name, _active_opacity
+    _active_theme_name = theme_name
+    _active_opacity    = opacity
 
 
 def create_glass_card(

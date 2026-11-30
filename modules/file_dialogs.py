@@ -1,71 +1,127 @@
 """
 modules/file_dialogs.py
 -----------------------
-Thin wrappers around ft.FilePicker so feature modules never have to touch
-page.overlay or picker lifecycle themselves.
+Path-input dialog replacements for ft.FilePicker (incompatible with Flet 0.85.3
+when added to page.overlay).
 
-Usage
------
-from modules.file_dialogs import pick_open_file, pick_save_path
+Public API mirrors the original file_dialogs.py so call sites are unchanged:
 
-# Open a single file
-pick_open_file(
-    page,
-    on_result=lambda path: print("selected:", path),   # path is str | None
-    allowed_extensions=["json"],
-)
+    pick_open_file(page, on_result, allowed_extensions=["json"])
+    pick_save_path(page, on_result, suggested_name="backup.json")
+    pick_open_files(page, on_result)
+    pick_image(page, on_result)
 
-# Choose a save location
-pick_save_path(
-    page,
-    on_result=lambda path: print("save to:", path),    # path is str | None
-    suggested_name="backup.json",
-    allowed_extensions=["json"],
-)
-
-Callbacks always receive exactly one argument: the resolved path string, or
-None if the user cancelled or the picker returned no result.
+Callbacks receive:
+    pick_open_file / pick_save_path / pick_image  →  path: str | None
+    pick_open_files                               →  paths: list[str]
 """
 
 from __future__ import annotations
+import os
 import flet as ft
 
 
 # ---------------------------------------------------------------------------
-# Internal helpers
+# Internal helper — single-file path dialog
 # ---------------------------------------------------------------------------
 
-def _ensure_overlay(page: ft.Page, picker: ft.FilePicker) -> None:
-    """Add *picker* to page.overlay only if it isn't already there."""
-    if picker not in page.overlay:
-        page.overlay.append(picker)
-        try:
-            page.update()
-        except Exception:
-            pass
-
-
-def _make_picker(on_result_cb) -> ft.FilePicker:
+def _open_path_dialog(page, on_confirm, title="Select File",
+                      label="Full path to file",
+                      suggested_name=""):
     """
-    Build a FilePicker whose on_result fires the caller's callback with a
-    plain path string (or None).  We wire both on_result and on_save_result
-    to the same normaliser so a single picker instance can handle either
-    dialog type without requiring the caller to distinguish them.
+    Show a modal dialog with a text field for entering a file path.
+    Calls on_confirm(path) on success, on_confirm(None) on cancel.
     """
-    def _normalise(e: ft.FilePickerResultEvent) -> None:
-        path: str | None = None
-        # Save-dialog result lands in e.path; open-dialog in e.files
-        if hasattr(e, "path") and e.path:
-            path = e.path
-        elif hasattr(e, "files") and e.files:
-            path = e.files[0].path
-        on_result_cb(path)
-
-    picker = ft.FilePicker(
-        on_result=_normalise,
-        on_upload=None,         # not used here
+    path_field = ft.TextField(
+        label=label,
+        value=suggested_name,
+        color="#FFFFFF",
+        width=420,
+        text_size=12,
+        border_color="rgba(255,255,255,0.3)",
+        focused_border_color="#00FFFF",
     )
-    return picker
+    error_text = ft.Text("", color="#FF1744", size=11)
+
+    def _confirm(_):
+        p = (path_field.value or "").strip()
+        if not p:
+            error_text.value = "Please enter a path."
+            error_text.update()
+            return
+        # For save dialogs the file won't exist yet — skip isfile check
+        # For open dialogs we validate below (callers that need it pass check=True)
+        dialog.open = False
+        page.update()
+        on_confirm(p)
+
+    def _cancel(_):
+        dialog.open = False
+        page.update()
+        on_confirm(None)
+
+    dialog = ft.AlertDialog(
+        modal=True,
+        bgcolor="#1A2035",
+        shape=ft.RoundedRectangleBorder(radius=14),
+        title=ft.Text(title, color="#FFFFFF"),
+        content=ft.Column([path_field, error_text], tight=True, spacing=6),
+        actions=[
+            ft.TextButton("Cancel", on_click=_cancel),
+            ft.FilledButton("Confirm", on_click=_confirm),
+        ],
+    )
+    page.overlay.append(dialog)
+    dialog.open = True
+    page.update()
+    
+
+
+def _open_path_dialog_existing(page, on_confirm, title="Select File",
+                                label="Full path to file"):
+    """
+    Like _open_path_dialog but validates the path exists before confirming.
+    Used for open-file dialogs.
+    """
+    path_field = ft.TextField(
+        label=label,
+        color="#FFFFFF",
+        width=420,
+        text_size=12,
+        border_color="rgba(255,255,255,0.3)",
+        focused_border_color="#00FFFF",
+    )
+    error_text = ft.Text("", color="#FF1744", size=11)
+
+    def _confirm(_):
+        p = (path_field.value or "").strip().strip('"').strip("'")
+        if not p or not os.path.isfile(p):
+            error_text.value = "File not found."
+            error_text.update()
+            return
+        dialog.open = False
+        page.update()
+        on_confirm(p)
+
+    def _cancel(_):
+        dialog.open = False
+        page.update()
+        on_confirm(None)
+
+    dialog = ft.AlertDialog(
+        modal=True,
+        bgcolor="#1A2035",
+        shape=ft.RoundedRectangleBorder(radius=14),
+        title=ft.Text(title, color="#FFFFFF"),
+        content=ft.Column([path_field, error_text], tight=True, spacing=6),
+        actions=[
+            ft.TextButton("Cancel", on_click=_cancel),
+            ft.FilledButton("Confirm", on_click=_confirm),
+        ],
+    )
+    page.overlay.append(dialog)
+    dialog.open = True
+    page.update()
 
 
 # ---------------------------------------------------------------------------
@@ -73,128 +129,122 @@ def _make_picker(on_result_cb) -> ft.FilePicker:
 # ---------------------------------------------------------------------------
 
 def pick_open_file(
-    page: ft.Page,
+    page,
     on_result,
-    allowed_extensions: list[str] | None = None,
-) -> None:
+    allowed_extensions=None,
+):
     """
-    Show an OS open-file dialog.
+    Show a path-input dialog for selecting an existing file.
 
-    Parameters
-    ----------
-    page               : ft.Page
-        The active Flet page (needed for overlay registration).
-    on_result          : callable(path: str | None) -> None
-        Called once the user picks a file or cancels.
-        *path* is the absolute file path, or None on cancel.
-    allowed_extensions : list[str] | None
-        e.g. ["json", "csv"].  None means all files are shown.
+    on_result(path: str | None) — path is absolute file path, or None on cancel.
+    allowed_extensions is accepted for API compatibility but not enforced in the dialog.
     """
-    picker = _make_picker(on_result)
-    _ensure_overlay(page, picker)
-
-    file_type = (
-        ft.FilePickerFileType.CUSTOM
-        if allowed_extensions
-        else ft.FilePickerFileType.ANY
+    ext_hint = (
+        f"Allowed: {', '.join('.' + e for e in allowed_extensions)}"
+        if allowed_extensions else ""
     )
-
-    picker.pick_files(
-        allow_multiple=False,
-        file_type=file_type,
-        allowed_extensions=allowed_extensions or [],
+    label = f"Full path to file  {ext_hint}".strip()
+    _open_path_dialog_existing(
+        page,
+        on_confirm=on_result,
+        title="Open File",
+        label=label,
     )
 
 
 def pick_save_path(
-    page: ft.Page,
+    page,
     on_result,
-    suggested_name: str = "file.txt",
-    allowed_extensions: list[str] | None = None,
-) -> None:
+    suggested_name="file.txt",
+    allowed_extensions=None,
+):
     """
-    Show an OS save-file dialog.
+    Show a path-input dialog for choosing a save location.
 
-    Parameters
-    ----------
-    page               : ft.Page
-        The active Flet page (needed for overlay registration).
-    on_result          : callable(path: str | None) -> None
-        Called once the user confirms a path or cancels.
-        *path* is the chosen absolute file path, or None on cancel.
-    suggested_name     : str
-        Default filename pre-filled in the dialog (e.g. "backup_2025-06-18.json").
-    allowed_extensions : list[str] | None
-        e.g. ["json", "csv"].  None means no extension filter is applied.
+    on_result(path: str | None) — chosen path, or None on cancel.
     """
-    picker = _make_picker(on_result)
-    _ensure_overlay(page, picker)
-
-    picker.save_file(
-        file_name=suggested_name,
-        file_type=(
-            ft.FilePickerFileType.CUSTOM
-            if allowed_extensions
-            else ft.FilePickerFileType.ANY
-        ),
-        allowed_extensions=allowed_extensions or [],
+    ext_hint = (
+        f"Allowed: {', '.join('.' + e for e in allowed_extensions)}"
+        if allowed_extensions else ""
+    )
+    label = f"Save path  {ext_hint}".strip()
+    _open_path_dialog(
+        page,
+        on_confirm=on_result,
+        title="Save File",
+        label=label,
+        suggested_name=suggested_name,
     )
 
 
 def pick_open_files(
-    page: ft.Page,
+    page,
     on_result,
-    allowed_extensions: list[str] | None = None,
-) -> None:
+    allowed_extensions=None,
+):
     """
-    Show an OS open-file dialog that allows selecting multiple files.
+    Show a path-input dialog for entering multiple file paths (one per line).
 
-    Parameters
-    ----------
-    page               : ft.Page
-    on_result          : callable(paths: list[str]) -> None
-        Called with a (possibly empty) list of absolute file paths.
-        Empty list means the user cancelled.
-    allowed_extensions : list[str] | None
+    on_result(paths: list[str]) — list of valid paths; empty list on cancel.
     """
-    def _multi_normalise(e: ft.FilePickerResultEvent) -> None:
-        paths: list[str] = []
-        if hasattr(e, "files") and e.files:
-            paths = [f.path for f in e.files if f.path]
-        on_result(paths)
-
-    picker = ft.FilePicker(on_result=_multi_normalise)
-    _ensure_overlay(page, picker)
-
-    file_type = (
-        ft.FilePickerFileType.CUSTOM
-        if allowed_extensions
-        else ft.FilePickerFileType.ANY
+    path_field = ft.TextField(
+        label="Full paths, one per line",
+        color="#FFFFFF",
+        width=420,
+        text_size=12,
+        multiline=True,
+        min_lines=3,
+        max_lines=8,
+        border_color="rgba(255,255,255,0.3)",
+        focused_border_color="#00FFFF",
     )
+    error_text = ft.Text("", color="#FF1744", size=11)
 
-    picker.pick_files(
-        allow_multiple=True,
-        file_type=file_type,
-        allowed_extensions=allowed_extensions or [],
+    def _confirm(_):
+        raw = (path_field.value or "").strip()
+        lines = [l.strip().strip('"').strip("'") for l in raw.splitlines() if l.strip()]
+        valid = [p for p in lines if os.path.isfile(p)]
+        invalid = [p for p in lines if p and not os.path.isfile(p)]
+        if invalid:
+            error_text.value = f"Not found: {', '.join(os.path.basename(p) for p in invalid)}"
+            error_text.update()
+            return
+        dialog.open = False
+        page.update()
+        on_result(valid)
+
+    def _cancel(_):
+        dialog.open = False
+        page.update()
+        on_result([])
+
+    dialog = ft.AlertDialog(
+        modal=True,
+        bgcolor="#1A2035",
+        shape=ft.RoundedRectangleBorder(radius=14),
+        title=ft.Text("Attach Files", color="#FFFFFF"),
+        content=ft.Column([path_field, error_text], tight=True, spacing=6),
+        actions=[
+            ft.TextButton("Cancel", on_click=_cancel),
+            ft.FilledButton("Confirm", on_click=_confirm),
+        ],
     )
+    page.overlay.append(dialog)
+    dialog.open = True
+    page.update()
 
 
 def pick_image(
-    page: ft.Page,
+    page,
     on_result,
-) -> None:
+):
     """
-    Convenience wrapper for image-only open dialogs (background picker, avatars).
+    Convenience wrapper for image-only open dialogs.
 
-    Parameters
-    ----------
-    on_result : callable(path: str | None) -> None
+    on_result(path: str | None)
     """
-    picker = _make_picker(on_result)
-    _ensure_overlay(page, picker)
-
-    picker.pick_files(
-        allow_multiple=False,
-        file_type=ft.FilePickerFileType.IMAGE,
-        allowed_extensions=[],
+    pick_open_file(
+        page,
+        on_result=on_result,
+        allowed_extensions=["jpg", "jpeg", "png", "gif", "webp", "bmp"],
     )

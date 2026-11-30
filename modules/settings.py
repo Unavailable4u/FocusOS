@@ -15,14 +15,9 @@ from .glass_theme import GLASS_THEMES, DEFAULT_OPACITY
 
 def _make_swatch_row(
     current_color: str,
-    on_pick,          # callable(hex_str) → None
-    hex_field_ref,    # ft.Ref[ft.TextField] — shared hex entry
+    on_pick,
+    hex_field_ref,
 ) -> ft.Row:
-    """
-    Returns a Row of 12 colored square swatches.
-    Clicking a swatch calls on_pick(hex) and updates the shared hex field.
-    A small ✓ ring marks the currently active color.
-    """
     swatches = []
     for color in SWATCH_PALETTE:
         is_active = color.upper() == (current_color or "").upper()
@@ -57,8 +52,8 @@ def _swatch_clicked(e, color: str, on_pick, hex_field_ref):
 def _make_color_row(
     label: str,
     current_color: str,
-    on_save,          # callable(name, hex) → None
-    name_key: str,    # the name to pass to on_save
+    on_save,
+    name_key: str,
     page: ft.Page,
 ) -> ft.Container:
     hex_ref = ft.Ref[ft.TextField]()
@@ -229,6 +224,12 @@ def _build_glass_theme_section(page: ft.Page) -> ft.Container:
     def on_theme_change(e):
         _state["theme"] = e.control.value
         dm.save_settings({"glass_theme": _state["theme"]})
+        # Live-apply: push the new theme into the running glass-theme system
+        try:
+            from modules.glass_theme import set_active_glass_theme
+            set_active_glass_theme(_state["theme"], _state["opacity"])
+        except Exception:
+            pass
         _refresh_preview()
 
     theme_dropdown = ft.Dropdown(
@@ -242,6 +243,12 @@ def _build_glass_theme_section(page: ft.Page) -> ft.Container:
     def on_opacity_change(e):
         _state["opacity"] = round(float(e.control.value), 2)
         dm.save_settings({"glass_opacity": _state["opacity"]})
+        # Live-apply opacity change
+        try:
+            from modules.glass_theme import set_active_glass_theme
+            set_active_glass_theme(_state["theme"], _state["opacity"])
+        except Exception:
+            pass
         _refresh_preview()
 
     opacity_slider = ft.Slider(
@@ -260,7 +267,7 @@ def _build_glass_theme_section(page: ft.Page) -> ft.Container:
                 ft.Text("Glass theme", size=16, weight=ft.FontWeight.W_600),
                 ft.Text(
                     "Applies to all glass cards across the app. "
-                    "Changes take effect when you next open each page.",
+                    "Changes take effect immediately.",
                     size=13,
                     color="grey600",
                 ),
@@ -737,6 +744,69 @@ def build_settings(page: ft.Page):
         padding=20,
     )
 
+    # ── Notifications ──────────────────────────────────────────────────────────
+    notif_settings = dm.get_settings()
+    notif_desktop_switch = ft.Switch(
+        value=notif_settings.get("notify_desktop", True),
+        active_color="#00FFFF",
+        inactive_thumb_color="rgba(255,255,255,0.4)",
+        on_change=lambda e: dm.save_settings({"notify_desktop": e.control.value}),
+    )
+    notif_sound_switch = ft.Switch(
+        value=notif_settings.get("notify_sound", True),
+        active_color="#00FFFF",
+        inactive_thumb_color="rgba(255,255,255,0.4)",
+        on_change=lambda e: dm.save_settings({"notify_sound": e.control.value}),
+    )
+    notifications_section = ft.Container(
+        content=ft.Column([
+            ft.Text("Notifications", size=16, weight=ft.FontWeight.W_600),
+            ft.Text("Control when and how FocusOS alerts you.",
+                    size=13, color="grey600"),
+            ft.Row([
+                ft.Text("Desktop notifications (Pomodoro)", size=13, expand=True),
+                notif_desktop_switch,
+            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+            ft.Row([
+                ft.Text("Sound alerts (Pomodoro break/end)", size=13, expand=True),
+                notif_sound_switch,
+            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+        ], spacing=10),
+        bgcolor="#11151D", border_radius=12, padding=20,
+    )
+
+    # ── Appearance ─────────────────────────────────────────────────────────────
+    appearance_settings = dm.get_settings()
+    compact_switch = ft.Switch(
+        value=appearance_settings.get("compact_task_view", False),
+        active_color="#00FFFF",
+        inactive_thumb_color="rgba(255,255,255,0.4)",
+        on_change=lambda e: dm.save_settings({"compact_task_view": e.control.value}),
+        tooltip="Shows tasks in a denser single-line format",
+    )
+    show_quotes_switch = ft.Switch(
+        value=appearance_settings.get("show_dashboard_quote", True),
+        active_color="#00FFFF",
+        inactive_thumb_color="rgba(255,255,255,0.4)",
+        on_change=lambda e: dm.save_settings({"show_dashboard_quote": e.control.value}),
+    )
+    appearance_section = ft.Container(
+        content=ft.Column([
+            ft.Text("Appearance", size=16, weight=ft.FontWeight.W_600),
+            ft.Text("Visual preferences across the app.",
+                    size=13, color="grey600"),
+            ft.Row([
+                ft.Text("Compact task list view", size=13, expand=True),
+                compact_switch,
+            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+            ft.Row([
+                ft.Text("Show motivational quote on dashboard", size=13, expand=True),
+                show_quotes_switch,
+            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+        ], spacing=10),
+        bgcolor="#11151D", border_radius=12, padding=20,
+    )
+
     # ── Pomodoro defaults ─────────────────────────────────────────────────────
 
     default_durations = settings.get("default_durations", {})
@@ -813,6 +883,37 @@ def build_settings(page: ft.Page):
         padding=20,
     )
 
+    # ── Data & Privacy ─────────────────────────────────────────────────────────
+    def clear_focus_logs(e):
+        data = dm.load_data()
+        data["focus_logs"] = []
+        data["hourly_task_distribution"] = {}
+        dm.save_data(data)
+        page.open(ft.SnackBar(
+            content=ft.Text("Focus logs cleared.", color="white"),
+            bgcolor="#1E2631",
+        ))
+    data_section = ft.Container(
+        content=ft.Column([
+            ft.Text("Data & Privacy", size=16, weight=ft.FontWeight.W_600),
+            ft.Text("Manage your stored data. These actions cannot be undone.",
+                    size=13, color="grey600"),
+            ft.Row([
+                ft.OutlinedButton(
+                    "Clear all focus logs",
+                    icon=ft.Icons.DELETE_SWEEP_ROUNDED,
+                    style=ft.ButtonStyle(
+                        color="#FF4B4B",
+                        side=ft.BorderSide(1, "#FF4B4B40"),
+                        shape=ft.RoundedRectangleBorder(radius=8),
+                    ),
+                    on_click=clear_focus_logs,
+                ),
+            ]),
+        ], spacing=10),
+        bgcolor="#11151D", border_radius=12, padding=20,
+    )
+
     color_overrides_section = _build_color_overrides_section(page)
     backup_restore_section  = _build_backup_restore_section(page)
     glass_theme_section     = _build_glass_theme_section(page)
@@ -851,22 +952,20 @@ def build_settings(page: ft.Page):
         alignment=ft.Alignment(0, 0),
     )
 
-    # ── FIX: use ListView instead of Column ───────────────────────────────────
-    # ft.Column(expand=True) nested inside a Container inside another Column
-    # causes a silent layout overflow crash in Flet, which is why clicking
-    # Settings appeared to do nothing.  ft.ListView handles unbounded height
-    # gracefully and adds free scrolling for the long settings page.
     return ft.ListView(
         controls=[
             header,
             ft.Divider(height=1, color="rgba(255,255,255,0.05)"),
             profile_section,
             goals_section,
+            notifications_section,
+            appearance_section,
             pomodoro_defaults_section,
             glass_theme_section,
             wallpaper_section,
             backup_restore_section,
             color_overrides_section,
+            data_section,
             placeholder_section,
         ],
         spacing=20,

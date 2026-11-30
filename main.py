@@ -270,8 +270,8 @@ def main(page: ft.Page):
         page.update()
 
     global_search_field = ft.TextField(
-        label="Search everything...",
-        label_style=ft.TextStyle(color="#45A29E", size=10),
+        hint_text="",
+        hint_style=ft.TextStyle(color="rgba(255,255,255,0.25)", size=10),
         border_color="#243142",
         prefix_icon=ft.Icons.TRAVEL_EXPLORE_ROUNDED,
         text_size=11,

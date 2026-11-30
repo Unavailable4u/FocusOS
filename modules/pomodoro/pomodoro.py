@@ -17,10 +17,6 @@ from .clock_face import generate_precision_radial_clock
 _global_timer_session = None
 
 # ── Native desktop notifications (Windows only) ──────────────────────────────
-# win10toast wraps the Windows balloon-notification API and has no effect
-# (and isn't importable) on macOS/Linux, so everything here is guarded by
-# both a platform check and an ImportError fallback — the app must keep
-# working identically on every OS even though this feature is Windows-only.
 _toaster = None
 if os.name == "nt":
     try:
@@ -33,12 +29,8 @@ if os.name == "nt":
 def _notify(title: str, message: str, duration: int = 5) -> None:
     """
     Fires a native Windows toast notification. No-op on any other platform,
-    and any failure here (missing dependency, OS-level toast error, etc.)
-    is swallowed so it can never interrupt or crash the timer flow.
-
-    threaded=True is required: ToastNotifier.show_toast() otherwise blocks
-    the calling thread for the full `duration`, which would freeze this
-    page's async tick loop and the rest of the Flet UI along with it.
+    and any failure here is swallowed so it can never interrupt the timer flow.
+    threaded=True is required to avoid blocking the async tick loop.
     """
     if _toaster is None:
         return
@@ -100,8 +92,6 @@ def get_mini_timer_text() -> tuple:
     mode_label = "" if mode == "Focus" else f" [{mode}]"
     text = f"{time_str}  ·  {task}{mode_label}  {icon}"
 
-    # Visible only after the user has started the timer at least once
-    # (i.e. the session has been touched — completed_sprints > 0 or timer ran)
     ever_started = (s.get("completed_sprints", 0) > 0
                     or s.get("current_segment_elapsed", 0) > 0
                     or running)
@@ -127,6 +117,9 @@ def build_pomodoro(page: ft.Page):
             "sound_enabled": False,
             "sound_src": "None",
             "pending_task_selection": None,
+            # ── Part 7: custom sound state ──────────────────────────────────
+            "custom_sound_path": None,
+            "custom_sound_name": None,
         }
 
     state = _global_timer_session
@@ -633,6 +626,19 @@ def build_pomodoro(page: ft.Page):
     # --- UI CONTROLS INITIALIZATION ---
     status_badge = ft.Text("Status: Ready to Excel 🎯", size=14, weight=ft.FontWeight.W_500, color="#FFFFFF")
     timer_text = ft.Text("25:00", size=68, weight=ft.FontWeight.BOLD, color="#FFFFFF", font_family="Courier New")
+
+    # ── Part 7 Change B: Real-time clock widget ──────────────────────────────
+    real_clock_text = ft.Text(
+        datetime.now().strftime("%H:%M:%S"),
+        size=14,
+        color="rgba(255,255,255,0.35)",
+        font_family="Courier New",
+        weight=ft.FontWeight.W_500,
+        tooltip="Current local time",
+    )
+    state["real_clock_ref"] = real_clock_text
+    # ────────────────────────────────────────────────────────────────────────
+
     progress_bar = ft.ProgressBar(value=0.0, color="#00FFFF", bgcolor="rgba(255,255,255,0.1)", width=320, height=6)
 
     state["live_timer_text"] = timer_text
@@ -663,11 +669,6 @@ def build_pomodoro(page: ft.Page):
         task_dropdown.value = "General Study"
 
     # ── Deep-link pre-fill (P12-T1) ──────────────────────────────────────────
-    # If main.py's switch_to_pomodoro_with_task() set a pending task title
-    # before navigating here, it takes priority over the restored
-    # state["selected_task"] above. Cleared immediately after use so it
-    # only ever applies to the one build_pomodoro() call that follows the
-    # deep-link click, not to any subsequent tab switch.
     pending_task = state.get("pending_task_selection")
     if pending_task is not None:
         if pending_task in valid_task_keys:
@@ -698,6 +699,101 @@ def build_pomodoro(page: ft.Page):
         on_select=on_sound_select,
     )
 
+    # ── Part 7 Change A: Custom sound via path dialog ───────────────────────
+    def _register_custom_sound(path: str):
+        """Validate path and add it to the dropdown."""
+        path = path.strip()
+        if not path:
+            return
+        if not os.path.isfile(path):
+            return
+        name = os.path.basename(path)
+        state["custom_sound_path"] = path
+        state["custom_sound_name"] = name
+        existing_keys = [opt.key for opt in sound_dropdown.options]
+        if name not in existing_keys:
+            sound_dropdown.options.append(ft.dropdown.Option(key=name, text=f"🎵 {name}"))
+        sound_dropdown.value = name
+        state["sound_src"] = name
+        AMBIENT_SOUNDS[name] = path
+        try:
+            sound_dropdown.update()
+        except Exception:
+            pass
+        if state["sound_enabled"]:
+            _apply_sound_state()
+
+    def _open_custom_sound_dialog(e):
+        path_field = ft.TextField(
+            label="Full path to audio file (.mp3 / .wav / .ogg / .m4a)",
+            label_style=ft.TextStyle(color="#00FFFF"),
+            border_color="rgba(255,255,255,0.3)",
+            focused_border_color="#00FFFF",
+            width=420,
+            text_size=12,
+            color="#FFFFFF",
+            hint_text="e.g. C:\\Users\\You\\Music\\focus.mp3",
+            hint_style=ft.TextStyle(color="rgba(255,255,255,0.35)"),
+        )
+        error_text = ft.Text("", color="#FF1744", size=11)
+
+        def _on_confirm(_):
+            p = path_field.value or ""
+            if not p.strip():
+                error_text.value = "Please enter a file path."
+                try: error_text.update()
+                except Exception: pass
+                return
+            if not os.path.isfile(p.strip()):
+                error_text.value = "File not found. Check the path and try again."
+                try: error_text.update()
+                except Exception: pass
+                return
+            dialog.open = False
+            try: page.update()
+            except Exception: pass
+            _register_custom_sound(p)
+
+        def _on_cancel(_):
+            dialog.open = False
+            try: page.update()
+            except Exception: pass
+
+        dialog = ft.AlertDialog(
+            modal=True,
+            bgcolor="#1A2035",
+            shape=ft.RoundedRectangleBorder(radius=14),
+            title=ft.Row([
+                ft.Icon(ft.Icons.AUDIO_FILE_ROUNDED, color="#00FFFF", size=22),
+                ft.Text("Add Custom Sound", size=15, weight=ft.FontWeight.BOLD, color="#FFFFFF"),
+            ], spacing=8),
+            content=ft.Column([
+                ft.Text(
+                    "Paste the full file path to your audio file:",
+                    size=12, color="rgba(255,255,255,0.6)",
+                ),
+                ft.Container(height=4),
+                path_field,
+                error_text,
+            ], tight=True, spacing=6),
+            actions=[
+                ft.TextButton("Cancel",
+                    style=ft.ButtonStyle(color="rgba(255,255,255,0.45)"),
+                    on_click=_on_cancel,
+                ),
+                ft.FilledButton("Add Sound",
+                    icon=ft.Icons.ADD_ROUNDED,
+                    style=ft.ButtonStyle(bgcolor="#00FFFF", color="#11151D"),
+                    on_click=_on_confirm,
+                ),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        page.open(dialog)
+        try: page.update()
+        except Exception: pass
+    # ────────────────────────────────────────────────────────────────────────
+
     sound_row = ft.Container(
         content=ft.Row(
             [
@@ -705,6 +801,15 @@ def build_pomodoro(page: ft.Page):
                 ft.Text("Ambient", size=12, color="#FFFFFF", weight=ft.FontWeight.W_500),
                 sound_toggle,
                 sound_dropdown,
+                # ── Part 7 Change A: Custom sound button (path dialog) ────────
+                ft.IconButton(
+                    icon=ft.Icons.UPLOAD_FILE_ROUNDED,
+                    icon_color="#45A29E",
+                    icon_size=18,
+                    tooltip="Add custom sound file",
+                    on_click=_open_custom_sound_dialog,
+                ),
+                # ─────────────────────────────────────────────────────────────
             ],
             spacing=8,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -718,7 +823,7 @@ def build_pomodoro(page: ft.Page):
             left=ft.BorderSide(1, "rgba(255,255,255,0.08)"),
             right=ft.BorderSide(1, "rgba(255,255,255,0.08)"),
         ),
-        width=340,
+        width=380,
     )
     # ────────────────────────────────────────────────────────────────────────
 
@@ -758,7 +863,9 @@ def build_pomodoro(page: ft.Page):
 
     left_timer_card = create_glass_card(
         content_control=ft.Column([
-            status_badge, timer_text,
+            status_badge,
+            timer_text,
+            real_clock_text,    # ← Part 7 Change B: real-time clock below focus timer
             ft.Container(content=progress_bar, padding=10),
             ft.Row([start_btn, stop_btn, reset_btn], alignment=ft.MainAxisAlignment.CENTER, spacing=8),
             ft.Container(content=skip_break_btn, padding=5)
@@ -799,8 +906,39 @@ def build_pomodoro(page: ft.Page):
         if src:
             _add_audio_overlay(src)
 
+    # ── Part 7 Change A: Restore custom sound dropdown option across tab switches ──
+    if state.get("custom_sound_name") and state.get("custom_sound_path"):
+        AMBIENT_SOUNDS[state["custom_sound_name"]] = state["custom_sound_path"]
+        existing_keys = [opt.key for opt in sound_dropdown.options]
+        if state["custom_sound_name"] not in existing_keys:
+            sound_dropdown.options.append(
+                ft.dropdown.Option(
+                    key=state["custom_sound_name"],
+                    text=f"🎵 {state['custom_sound_name']}",
+                )
+            )
+    # ────────────────────────────────────────────────────────────────────────
+
     toggle_inputs(disabled=state["timer_running"])
     update_timer_display()
+
+    # ── Part 7 Change B: Real-time clock async loop ──────────────────────────
+    async def real_clock_tick():
+        """Updates the real-time clock every second, independent of the timer."""
+        while True:
+            await asyncio.sleep(1)
+            try:
+                real_clock_text.value = datetime.now().strftime("%H:%M:%S")
+                real_clock_text.update()
+            except Exception:
+                break   # widget disposed — stop loop
+
+    # Start real-time clock (runs independently of the focus timer)
+    try:
+        page.run_task(real_clock_tick)
+    except Exception:
+        pass
+    # ────────────────────────────────────────────────────────────────────────
 
     def toggle_timer():
         if state["timer_running"]:

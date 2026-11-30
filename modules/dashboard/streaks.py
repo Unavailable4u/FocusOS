@@ -4,194 +4,407 @@ from datetime import datetime, timedelta
 from modules.glass_theme import create_glass_card
 from modules.dashboard import engine
 
-# ---------------------------------------------------------------------------
-# Streak heatmap / goal-completion calendar
-#
-# GitHub-contributions-style grid. Doubles as two visualizations in one:
-#   1. "Streak heatmap"           — at a glance, which days had any focus
-#   2. "Goal completion % by day" — the color step encodes how close each
-#                                    day got to goals["daily_focus_minutes"]
-#
-# Built on engine.get_daily_completion_map() / engine.calculate_focus_streak()
-# (both already read the user's actual goal via data_manager.get_goals()).
-# ---------------------------------------------------------------------------
-
-CELL_SIZE = 14
-CELL_GAP = 3
+CELL_SIZE     = 13
+CELL_GAP      = 3
 DAYS_PER_WEEK = 7
-DEFAULT_LOOKBACK_DAYS = 90
+LOOKBACK_DAYS = 365
 
-# "No data logged" — kept visually distinct from "logged, but 0% of goal".
-# Matches the faint-hairline / muted-grey vocabulary used elsewhere
-# (charts.py's "rgba(255,255,255,0.05)" borders, "grey600" subtitles).
-NO_DATA_COLOR = "rgba(255,255,255,0.06)"
+DAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
-# 5-step intensity ramp, dim teal -> bright cyan, keyed off completion %.
-# Picked to sit next to this app's existing accent colors (charts.py uses
-# "#45A29E" for focus subtitles, timelines.py uses "#00FFFF" for the
-# monthly focus map) rather than inventing an unrelated palette.
+EMPTY_CELL_COLOR  = "rgba(255,255,255,0.08)"
+EMPTY_CELL_BORDER = "rgba(255,255,255,0.13)"
+TODAY_BORDER      = "#00FFFF"
+
 INTENSITY_RAMP = [
-    "#0B3D3A",  # >0%   — barest dim teal, "something happened"
-    "#13564F",  # >=25%
-    "#1B7A6E",  # >=50%
-    "#23A28F",  # >=75%  (close to charts.py's #45A29E accent)
-    "#3FE0C5",  # >=100% — bright cyan, goal met or exceeded
+    "#0D3D39",
+    "#155F58",
+    "#1E8C7E",
+    "#28BEA8",
+    "#3FE0C5",
 ]
 
 
-def _color_for_day(minutes: float, pct: float) -> str:
-    """
-    Picks a cell color from NO_DATA_COLOR or the 5-step INTENSITY_RAMP.
-
-    minutes is the raw logged total for the day — used only to distinguish
-    "no data" from "data, but 0% of goal". When no daily goal is set,
-    engine.get_daily_completion_map() returns 0 for every day regardless
-    of minutes logged, so pct alone can't make that distinction.
-    """
+def _color_for_day(minutes: float, pct: float):
     if minutes <= 0:
-        return NO_DATA_COLOR
-    if pct >= 100:
-        return INTENSITY_RAMP[4]
-    if pct >= 75:
-        return INTENSITY_RAMP[3]
-    if pct >= 50:
-        return INTENSITY_RAMP[2]
-    if pct >= 25:
-        return INTENSITY_RAMP[1]
+        return None
+    if pct >= 100: return INTENSITY_RAMP[4]
+    if pct >= 75:  return INTENSITY_RAMP[3]
+    if pct >= 50:  return INTENSITY_RAMP[2]
+    if pct >= 25:  return INTENSITY_RAMP[1]
     return INTENSITY_RAMP[0]
 
 
 def _day_minutes_lookup(num_days: int) -> dict:
-    """
-    Builds {date_str: minutes} for the same window get_daily_completion_map()
-    covers, so each cell's tooltip can show raw minutes alongside percentage
-    without re-deriving totals from hourly_task_distribution per cell.
-    """
-    data = engine.dm.load_data()
-    distribution = data.get("hourly_task_distribution", {})
-    today = datetime.now().date()
-
-    minutes_by_day = {}
+    data   = engine.dm.load_data()
+    dist   = data.get("hourly_task_distribution", {})
+    today  = datetime.now().date()
+    result = {}
     for offset in range(num_days - 1, -1, -1):
         day_str = (today - timedelta(days=offset)).strftime("%Y-%m-%d")
-        minutes_by_day[day_str] = engine._day_total_minutes(distribution, day_str)
-    return minutes_by_day
+        result[day_str] = engine._day_total_minutes(dist, day_str)
+    return result
 
 
-def _build_cell(date_str: str, minutes: float, pct: float) -> ft.Container:
-    """A single ~14x14 day cell with a tooltip showing date / minutes / %."""
+def _build_cell(date_str: str, minutes: float, pct: float, is_today: bool) -> ft.Container:
     color = _color_for_day(minutes, pct)
-
     try:
-        pretty_date = datetime.strptime(date_str, "%Y-%m-%d").strftime("%b %d, %Y")
+        pretty = datetime.strptime(date_str, "%Y-%m-%d").strftime("%b %d, %Y")
     except ValueError:
-        pretty_date = date_str
+        pretty = date_str
 
-    if minutes <= 0:
-        tooltip_str = f"{pretty_date}\nNo focus logged"
+    tip = (f"{pretty}\nNo focus logged" if minutes <= 0
+           else f"{pretty}\n{int(minutes)}m logged · {pct:.0f}% of goal")
+
+    if color is None:
+        bs = ft.BorderSide(1, EMPTY_CELL_BORDER)
+        if is_today:
+            bs = ft.BorderSide(1.5, TODAY_BORDER)
+        return ft.Container(
+            width=CELL_SIZE, height=CELL_SIZE,
+            bgcolor=EMPTY_CELL_COLOR,
+            border_radius=2,
+            border=ft.Border(bs, bs, bs, bs),
+            tooltip=tip,
+        )
     else:
-        tooltip_str = f"{pretty_date}\n{int(minutes)}m logged\n{pct:.0f}% of goal"
+        bs_today = ft.BorderSide(1.5, TODAY_BORDER)
+        bs_norm  = ft.BorderSide(0, "transparent")
+        bs       = bs_today if is_today else bs_norm
+        return ft.Container(
+            width=CELL_SIZE, height=CELL_SIZE,
+            bgcolor=color,
+            border_radius=2,
+            border=ft.Border(bs, bs, bs, bs),
+            tooltip=tip,
+        )
 
-    return ft.Container(
-        width=CELL_SIZE,
-        height=CELL_SIZE,
-        bgcolor=color,
-        border_radius=3,
-        tooltip=tooltip_str,
-    )
 
-
-def _build_grid(num_days: int = DEFAULT_LOOKBACK_DAYS) -> ft.Row:
-    """
-    Builds the GitHub-style grid: a Row of week-columns, each a Column of
-    up to 7 day-cells, oldest week on the left, most recent on the right;
-    within a week column, days run top (oldest) to bottom (newest).
-    """
+def _build_heatmap_grid(num_days: int) -> ft.Control:
     completion_map = engine.get_daily_completion_map(num_days)
-    minutes_map = _day_minutes_lookup(num_days)
+    minutes_map    = _day_minutes_lookup(num_days)
+    today_str      = datetime.now().date().strftime("%Y-%m-%d")
 
-    dates_oldest_first = list(completion_map.keys())  # already oldest->newest
+    dates = list(completion_map.keys())
+    if dates:
+        pad = datetime.strptime(dates[0], "%Y-%m-%d").weekday()
+    else:
+        pad = 0
+    padded = [None] * pad + dates
 
-    # Pad the front so the oldest week column is a full 7 days; padding
-    # cells render as invisible spacers (keeps column alignment for a
-    # partial leading week, same as GitHub's own contribution grid).
-    pad_count = (DAYS_PER_WEEK - (len(dates_oldest_first) % DAYS_PER_WEEK)) % DAYS_PER_WEEK
-    padded_dates = [None] * pad_count + dates_oldest_first
+    weeks = [padded[i:i + DAYS_PER_WEEK] for i in range(0, len(padded), DAYS_PER_WEEK)]
 
-    week_columns = []
-    for week_start in range(0, len(padded_dates), DAYS_PER_WEEK):
-        week_dates = padded_dates[week_start:week_start + DAYS_PER_WEEK]
-        day_cells = []
-        for date_str in week_dates:
+    month_headers = []
+    last_month    = ""
+    for week in weeks:
+        real = [d for d in week if d is not None]
+        lbl  = ""
+        if real:
+            try:
+                lbl = datetime.strptime(real[0], "%Y-%m-%d").strftime("%b")
+            except ValueError:
+                lbl = ""
+        if lbl and lbl != last_month:
+            last_month = lbl
+            month_headers.append(ft.Container(
+                width=CELL_SIZE, height=15,
+                content=ft.Text(lbl, size=10, color="#8E9AA6", weight=ft.FontWeight.W_600),
+                clip_behavior=ft.ClipBehavior.HARD_EDGE,
+            ))
+        else:
+            month_headers.append(ft.Container(width=CELL_SIZE, height=15))
+
+    week_cols = []
+    for week in weeks:
+        cells = []
+        for date_str in week:
             if date_str is None:
-                day_cells.append(ft.Container(width=CELL_SIZE, height=CELL_SIZE))
+                bs = ft.BorderSide(1, "rgba(255,255,255,0.05)")
+                cells.append(ft.Container(
+                    width=CELL_SIZE, height=CELL_SIZE,
+                    bgcolor="rgba(255,255,255,0.03)",
+                    border_radius=2,
+                    border=ft.Border(bs, bs, bs, bs),
+                ))
             else:
-                day_cells.append(
-                    _build_cell(
-                        date_str,
-                        minutes_map.get(date_str, 0),
-                        completion_map.get(date_str, 0),
-                    )
-                )
-        week_columns.append(ft.Column(controls=day_cells, spacing=CELL_GAP, tight=True))
+                cells.append(_build_cell(
+                    date_str,
+                    minutes_map.get(date_str, 0),
+                    completion_map.get(date_str, 0),
+                    is_today=(date_str == today_str),
+                ))
+        week_cols.append(ft.Column(controls=cells, spacing=CELL_GAP, tight=True))
 
-    return ft.Row(
-        controls=week_columns,
-        spacing=CELL_GAP,
-        scroll=ft.ScrollMode.ADAPTIVE,
+    grid = ft.Column([
+        ft.Row(controls=month_headers, spacing=CELL_GAP, tight=True),
+        ft.Row(controls=week_cols,     spacing=CELL_GAP, tight=True),
+    ], spacing=CELL_GAP, tight=True)
+
+    scrollable = ft.Container(
+        content=ft.Row([grid], scroll=ft.ScrollMode.ADAPTIVE),
+        expand=True,
     )
+
+    day_col = ft.Column([
+        ft.Container(height=15 + CELL_GAP),
+        *[ft.Container(
+            height=CELL_SIZE,
+            content=ft.Text(lbl, size=10, color="#8E9AA6", weight=ft.FontWeight.W_500),
+            alignment=ft.Alignment(1, 0),
+        ) for lbl in DAY_LABELS],
+    ], spacing=CELL_GAP, tight=True)
+
+    return ft.Row([
+        ft.Container(content=day_col, width=30),
+        scrollable,
+    ], spacing=8, expand=True, vertical_alignment=ft.CrossAxisAlignment.START)
 
 
 def _build_legend() -> ft.Row:
-    """Small inline legend mapping ramp steps to rough % bands."""
-    labels = ["No data", "1-24%", "25-49%", "50-74%", "75-99%", "100%+"]
-    colors = [NO_DATA_COLOR] + INTENSITY_RAMP
+    steps = [
+        (EMPTY_CELL_COLOR, "None"),
+        (INTENSITY_RAMP[0], "1–24%"),
+        (INTENSITY_RAMP[1], "25–49%"),
+        (INTENSITY_RAMP[2], "50–74%"),
+        (INTENSITY_RAMP[3], "75–99%"),
+        (INTENSITY_RAMP[4], "100%+"),
+    ]
+    bs_e = ft.BorderSide(1, EMPTY_CELL_BORDER)
+    swatches = [ft.Text("Less", size=10, color="grey600")]
+    for color, label in steps:
+        bs = bs_e if color == EMPTY_CELL_COLOR else ft.BorderSide(0, "transparent")
+        swatches.append(ft.Container(
+            width=CELL_SIZE, height=CELL_SIZE,
+            bgcolor=color, border_radius=2,
+            border=ft.Border(bs, bs, bs, bs),
+            tooltip=label,
+        ))
+    swatches.append(ft.Text("More", size=10, color="grey600"))
+    return ft.Row(controls=swatches, spacing=5,
+                  alignment=ft.MainAxisAlignment.START)
 
-    swatches = []
-    for label, color in zip(labels, colors):
-        swatches.append(
-            ft.Row(
-                [
-                    ft.Container(width=10, height=10, bgcolor=color, border_radius=2),
-                    ft.Text(label, size=10, color="#8E9AA6"),
-                ],
-                spacing=4,
-            )
-        )
-    return ft.Row(controls=swatches, spacing=12, wrap=True)
 
+def _build_focus_dna_panel(num_days: int) -> ft.Container:
+    completion_map = engine.get_daily_completion_map(num_days)
+    minutes_map    = _day_minutes_lookup(num_days)
 
-def build_streak_heatmap_panel(num_days: int = DEFAULT_LOOKBACK_DAYS) -> ft.Container:
-    """
-    Public entry point. Returns a glass-themed panel containing the streak /
-    goal-completion heatmap, ready to drop into the dashboard layout — same
-    call shape as charts.py's build_*_panel() functions.
-    """
-    current_streak = engine.calculate_focus_streak()
-    streak_label = f"{current_streak} day{'s' if current_streak != 1 else ''}"
+    weekday_mins   = [0.0] * 7
+    weekday_days   = [0]   * 7
+    for date_str, mins in minutes_map.items():
+        try:
+            wd = datetime.strptime(date_str, "%Y-%m-%d").weekday()
+            weekday_mins[wd]  += mins
+            weekday_days[wd]  += 1
+        except ValueError:
+            pass
 
-    content = ft.Column(
-        [
-            ft.Row(
-                [
-                    ft.Text(
-                        "Focus Streak & Goal Completion",
-                        size=13,
-                        weight=ft.FontWeight.W_600,
-                        color="#FFFFFF",
-                    ),
-                    ft.Text(f"🔥 {streak_label}", size=10, color="#45A29E"),
-                ],
-                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+    weekday_avg = [
+        weekday_mins[i] / weekday_days[i] if weekday_days[i] > 0 else 0
+        for i in range(7)
+    ]
+
+    max_avg     = max(weekday_avg) if any(a > 0 for a in weekday_avg) else 1
+    best_idx    = weekday_avg.index(max(weekday_avg))
+    worst_active = [(i, weekday_avg[i]) for i in range(7) if weekday_avg[i] > 0]
+    worst_idx   = min(worst_active, key=lambda x: x[1])[0] if worst_active else None
+
+    total_mins  = sum(minutes_map.values())
+    total_hours = total_mins / 60
+
+    active_days = sum(1 for m in minutes_map.values() if m > 0)
+    consistency = int((active_days / num_days) * 100) if num_days > 0 else 0
+
+    streak      = engine.calculate_focus_streak()
+
+    DAY_SHORT   = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+    BAR_H       = 56
+    BAR_W       = 22
+    BAR_CLR     = "#1E8C7E"
+    BEST_CLR    = "#3FE0C5"
+
+    bars = []
+    for i, avg in enumerate(weekday_avg):
+        h     = max(2, int((avg / max_avg) * BAR_H)) if avg > 0 else 2
+        color = BEST_CLR if i == best_idx else BAR_CLR
+        empty_h = BAR_H - h
+        bar_col = ft.Column([
+            ft.Container(height=empty_h, bgcolor="transparent"),
+            ft.Container(
+                width=BAR_W, height=h,
+                bgcolor=color,
+                border_radius=ft.BorderRadius(top_left=3, top_right=3,
+                                              bottom_left=0, bottom_right=0),
+                tooltip=f"{DAY_LABELS[i]}\nAvg: {int(avg)}m/day",
             ),
-            ft.Divider(height=10, color="rgba(255,255,255,0.05)"),
-            ft.Container(height=4),
-            _build_grid(num_days),
+            ft.Text(DAY_SHORT[i], size=8, color="#8E9AA6",
+                    text_align=ft.TextAlign.CENTER, width=BAR_W),
+        ], spacing=2, horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+           tight=True)
+        bars.append(bar_col)
+
+    bar_chart = ft.Column([
+        ft.Text("Avg Focus / Weekday", size=10, color="#8E9AA6",
+                weight=ft.FontWeight.W_600),
+        ft.Container(height=4),
+        ft.Row(controls=bars, spacing=4,
+               alignment=ft.MainAxisAlignment.CENTER),
+    ], spacing=0, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
+
+    def _chip(icon, label, value, color):
+        return ft.Container(
+            content=ft.Column([
+                ft.Row([
+                    ft.Icon(icon, size=13, color=color),
+                    ft.Text(label, size=9, color="grey600"),
+                ], spacing=4),
+                ft.Text(value, size=15, weight=ft.FontWeight.BOLD, color=color),
+            ], spacing=2, horizontal_alignment=ft.CrossAxisAlignment.START),
+            bgcolor="rgba(255,255,255,0.04)",
+            border_radius=8,
+            padding=ft.Padding(10, 8, 10, 8),
+            expand=True,
+        )
+
+    best_label  = DAY_LABELS[best_idx] if any(a > 0 for a in weekday_avg) else "—"
+    worst_label = DAY_LABELS[worst_idx] if worst_idx is not None else "—"
+
+    chips_row1 = ft.Row([
+        _chip(ft.Icons.BOLT_ROUNDED,         "Total Hours",   f"{total_hours:.1f}h",       "#00FFFF"),
+        _chip(ft.Icons.LOCAL_FIRE_DEPARTMENT_ROUNDED, "Streak", f"{streak}d",              "#FF6B35"),
+    ], spacing=6)
+    chips_row2 = ft.Row([
+        _chip(ft.Icons.PERCENT_ROUNDED,      "Consistency",   f"{consistency}%",           "#00E676"),
+        _chip(ft.Icons.STAR_ROUNDED,         "Best Day",      best_label,                  "#FFD740"),
+    ], spacing=6)
+
+    worst_row = ft.Row([
+        ft.Container(
+            content=ft.Row([
+                ft.Icon(ft.Icons.TRENDING_DOWN_ROUNDED, size=12, color="#FF9100"),
+                ft.Text("Weakest active day", size=9, color="grey600"),
+                ft.Text(worst_label, size=11,
+                        weight=ft.FontWeight.W_700, color="#FF9100"),
+            ], spacing=6),
+            bgcolor="rgba(255,145,0,0.07)",
+            border_radius=8,
+            padding=ft.Padding(10, 6, 10, 6),
+            expand=True,
+        )
+    ])
+
+    return ft.Container(
+        content=ft.Column([
+            ft.Text("Focus DNA", size=12,
+                    weight=ft.FontWeight.W_700, color="#FFFFFF"),
+            ft.Divider(height=8, color="rgba(255,255,255,0.06)"),
+            bar_chart,
             ft.Container(height=8),
-            _build_legend(),
-        ]
+            chips_row1,
+            ft.Container(height=4),
+            chips_row2,
+            ft.Container(height=4),
+            worst_row,
+        ], spacing=0),
+        bgcolor="rgba(255,255,255,0.025)",
+        border_radius=10,
+        padding=ft.Padding(14, 12, 14, 12),
+        width=260,
+        border=ft.Border(
+            ft.BorderSide(1, "rgba(255,255,255,0.07)"),
+            ft.BorderSide(1, "rgba(255,255,255,0.07)"),
+            ft.BorderSide(1, "rgba(255,255,255,0.07)"),
+            ft.BorderSide(1, "rgba(255,255,255,0.07)"),
+        ),
     )
 
-    # theme_name=None tracks the user's active glass theme automatically,
-    # same convention charts.py uses for every panel it builds.
-    return create_glass_card(content, theme_name=None, expand=True, height=260)
+
+def _build_badge_shelf_inline() -> ft.Container:
+    """Badge shelf content for embedding inside the streak heatmap card."""
+    import data_manager as dm
+    unlocked = dm.get_unlocked_badges()
+    if not unlocked:
+        return ft.Container(
+            content=ft.Row([
+                ft.Icon(ft.Icons.EMOJI_EVENTS_OUTLINED, size=13, color="grey600"),
+                ft.Text("No badges yet — keep going!", size=11,
+                        color="grey600", italic=True),
+            ], spacing=6),
+            bgcolor="rgba(255,255,255,0.03)",
+            border_radius=8,
+            padding=ft.Padding(12, 8, 12, 8),
+        )
+    chips = []
+    for bid in unlocked:
+        defn = dm.BADGE_DEFINITIONS.get(bid, {})
+        chips.append(ft.Container(
+            content=ft.Row([
+                ft.Text(defn.get("icon", "🏅"), size=16),
+                ft.Text(defn.get("label", bid), size=11,
+                        color="#E0E0E0", weight=ft.FontWeight.W_500),
+            ], spacing=5),
+            bgcolor="rgba(255,255,255,0.06)",
+            border_radius=20,
+            padding=ft.Padding(9, 4, 11, 4),
+            tooltip=defn.get("desc", ""),
+        ))
+    return ft.Container(
+        content=ft.Column([
+            ft.Row([
+                ft.Icon(ft.Icons.EMOJI_EVENTS_ROUNDED, size=13, color="#FFD740"),
+                ft.Text("Achievements", size=11, color="#8E9AA6",
+                        weight=ft.FontWeight.W_600),
+            ], spacing=5),
+            ft.Container(height=4),
+            ft.Row(chips, spacing=6, wrap=True),
+        ], spacing=0),
+        bgcolor="rgba(255,255,255,0.03)",
+        border_radius=8,
+        padding=ft.Padding(12, 8, 12, 8),
+    )
+
+
+def build_streak_heatmap_panel(num_days: int = LOOKBACK_DAYS) -> ft.Container:
+    streak = engine.calculate_focus_streak()
+    streak_label = f"{streak} day{'s' if streak != 1 else ''}"
+
+    heatmap_section = ft.Column([
+        ft.Row([
+            ft.Column([
+                ft.Text("Focus Streak & Goal Completion",
+                        size=13, weight=ft.FontWeight.W_600, color="#FFFFFF"),
+                ft.Text(f"Past {num_days} days  ·  cyan border = today",
+                        size=9, color="grey600", italic=True),
+            ], spacing=2),
+            ft.Container(
+                content=ft.Row([
+                    ft.Icon(ft.Icons.LOCAL_FIRE_DEPARTMENT_ROUNDED,
+                            size=15, color="#FF6B35"),
+                    ft.Text(streak_label, size=12,
+                            weight=ft.FontWeight.W_700, color="#FF6B35"),
+                ], spacing=4),
+                bgcolor="rgba(255,107,53,0.12)",
+                border_radius=20,
+                padding=ft.Padding(10, 4, 12, 4),
+            ),
+        ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+        ft.Divider(height=8, color="rgba(255,255,255,0.05)"),
+        ft.Container(height=6),
+        ft.Container(
+            content=_build_heatmap_grid(num_days),
+            alignment=ft.Alignment(-1, 0),
+        ),
+        ft.Container(height=10),
+        _build_legend(),
+        ft.Container(height=10),
+        _build_badge_shelf_inline(),
+        ft.Container(height=2),
+    ], spacing=4, expand=True)
+
+    dna_panel = _build_focus_dna_panel(num_days)
+
+    content = ft.Row([
+        heatmap_section,
+        ft.Container(width=12),
+        dna_panel,
+    ], expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH)
+
+    return create_glass_card(content, theme_name=None, expand=True, height=340)

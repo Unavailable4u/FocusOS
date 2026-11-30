@@ -823,12 +823,13 @@ def build_expenses(page: ft.Page, initial_query: str = None):
                     ft.Row([chart_frame, trend_graph_container],
                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN, spacing=15),
                     legend_container,
-                    ft.Divider(height=8, color="#243142"),
-                    # ── Budget progress bars ───────────────────────────────
+                    ft.Divider(height=12, color="#243142"),
+                    # ── Monthly Budget Tracker ─────────────────────────────
                     ft.Text("Monthly Budget Tracker", size=13,
                             weight=ft.FontWeight.W_600, color="#8E9AA6"),
                     budget_panel_container,
-                    ft.Divider(height=8, color="#243142"),
+                    ft.Divider(height=12, color="#243142"),
+                    # ── Itemized Ledger ────────────────────────────────────
                     ft.Text("Itemized Ledger Summary", size=14,
                             weight=ft.FontWeight.W_600, color="#8E9AA6"),
                     ft.Divider(height=10, color="#243142"),

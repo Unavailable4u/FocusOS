@@ -299,6 +299,21 @@ def parse_aggregated_metrics(current_interval, time_offset):
     }
 
 
+def get_goal_completion_by_date(target_dates: list, daily_goal_mins: int) -> list:
+    """
+    Returns [{date, done_mins, pct}] for each date in target_dates.
+    pct is capped at 100 for display, but raw done_mins is included.
+    """
+    data = dm.load_data()
+    distribution = data.get("hourly_task_distribution", {})
+    result = []
+    for d in target_dates:
+        done = _day_total_minutes(distribution, d)
+        pct  = min(100, int((done / daily_goal_mins) * 100)) if daily_goal_mins > 0 else 0
+        result.append({"date": d, "done_mins": done, "pct": pct})
+    return result
+
+
 # ── Badge evaluation ──────────────────────────────────────────────────────────
 
 def evaluate_and_unlock_badges() -> list:
@@ -350,3 +365,84 @@ def evaluate_and_unlock_badges() -> list:
                 newly_unlocked.append("budget_month")
 
     return newly_unlocked
+
+def get_radar_scores(
+    current_interval: str,
+    time_offset: int,
+    target_dates: list = None,
+) -> dict:
+    """
+    Returns a dict of 6 normalised scores (0.0–1.0) for the radar chart,
+    computed from the selected interval window.
+
+    Axes:
+      focus        – focus minutes logged vs daily goal (capped at 1.0)
+      tasks        – completed tasks as a share of all tasks touched this period
+      consistency  – focus streak days (normalised against 30-day cap)
+      budget       – budget adherence: 1.0 = on/under budget, scales down over
+      variety      – distinct task categories used (normalised against 5 cap)
+      journal      – journal entries logged in the period (normalised against n_days)
+    """
+    if target_dates is None:
+        target_dates = get_target_dates(current_interval, time_offset)
+
+    data         = dm.load_data()
+    distribution = data.get("hourly_task_distribution", {})
+    n_days       = max(len(target_dates), 1)
+
+    # ── Focus score ───────────────────────────────────────────────────────────
+    goals      = dm.get_goals()
+    daily_goal = goals.get("daily_focus_minutes", 120) or 120
+    period_goal = daily_goal * n_days
+    total_focus = sum(_day_total_minutes(distribution, d) for d in target_dates)
+    focus_score = min(1.0, total_focus / period_goal) if period_goal > 0 else 0.0
+
+    # ── Tasks score ───────────────────────────────────────────────────────────
+    all_tasks       = data.get("tasks", [])
+    completed_count = len([t for t in all_tasks if t.get("completed")])
+    total_count     = len(all_tasks)
+    tasks_score     = (completed_count / total_count) if total_count > 0 else 0.0
+
+    # ── Consistency score (streak) ────────────────────────────────────────────
+    streak            = calculate_focus_streak()
+    consistency_score = min(1.0, streak / 30)
+
+    # ── Budget score ──────────────────────────────────────────────────────────
+    monthly_budget = goals.get("monthly_expense_budget", 0) or 0
+    if monthly_budget > 0:
+        month_prefix = datetime.now().strftime("%Y-%m")
+        month_spend  = sum(
+            float(exp.get("amount", 0))
+            for exp in data.get("expenses", [])
+            if str(exp.get("date", "")).startswith(month_prefix)
+            and isinstance(exp.get("amount"), (int, float, str))
+        )
+        ratio        = month_spend / monthly_budget
+        budget_score = max(0.0, 1.0 - max(0.0, ratio - 1.0))
+        budget_score = min(1.0, budget_score)
+    else:
+        budget_score = 0.5
+
+    # ── Variety score ─────────────────────────────────────────────────────────
+    used_categories: set = set()
+    for d in target_dates:
+        day_hours = distribution.get(d, {})
+        if isinstance(day_hours, dict):
+            for tasks_dict in day_hours.values():
+                if isinstance(tasks_dict, dict):
+                    used_categories.update(tasks_dict.keys())
+    variety_score = min(1.0, len(used_categories) / 5)
+
+    # ── Journal score ─────────────────────────────────────────────────────────
+    journal_dates = {e.get("date", "") for e in data.get("journal", [])}
+    logged_days   = sum(1 for d in target_dates if d in journal_dates)
+    journal_score = min(1.0, logged_days / n_days)
+
+    return {
+        "focus":       round(focus_score, 3),
+        "tasks":       round(tasks_score, 3),
+        "consistency": round(consistency_score, 3),
+        "budget":      round(budget_score, 3),
+        "variety":     round(variety_score, 3),
+        "journal":     round(journal_score, 3),
+    }

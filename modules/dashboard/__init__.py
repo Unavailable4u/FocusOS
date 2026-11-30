@@ -3,8 +3,8 @@ from datetime import datetime, timedelta
 import data_manager as dm
 import asyncio
 from .engine import parse_aggregated_metrics, get_date_range_display_string, get_focus_streak, calculate_focus_streak, get_weekly_summary, evaluate_and_unlock_badges, get_focus_vs_spending_by_day
-from .timelines import build_chrono_timeline_graph, build_expense_trend_graph, build_monthly_horizontal_focus_graph, build_focus_vs_spending_chart
-from .charts import create_stat_card, build_proportional_share_panel, build_upcoming_goal_pie_panel
+from .timelines import build_chrono_timeline_graph, build_expense_trend_graph, build_monthly_horizontal_focus_graph
+from .charts import create_stat_card, build_proportional_share_panel, build_upcoming_goal_pie_panel, build_focus_vs_spending_chart, build_monthly_budget_chart, build_radar_chart
 from .streaks import build_streak_heatmap_panel
 from ..quotes import get_quote_for_today
 
@@ -41,12 +41,16 @@ def build_dashboard(page: ft.Page):
     expense_bar_graph        = ft.Container(expand=True)
     monthly_horizontal_graph = ft.Container(expand=True)
     streak_heatmap_panel     = ft.Container(expand=True)
-    badge_shelf_panel        = ft.Container(expand=True)
     focus_spend_chart        = ft.Container(expand=True)
+    radar_chart_panel        = ft.Container(expand=True)
 
     task_distribution_panel    = ft.Container(expand=True)
     expense_distribution_panel = ft.Container(expand=True)
-    goal_pie_panel             = build_upcoming_goal_pie_panel()
+    goal_pie_panel             = build_upcoming_goal_pie_panel(
+        current_interval=current_interval,
+        time_offset=time_offset,
+    )
+    monthly_budget_chart       = ft.Container(expand=True)
 
     # ── Badge notification label ──────────────────────────────────────────────
     badge_notification_lbl = ft.Text("", size=12, color="#FFD700", italic=True)
@@ -72,38 +76,6 @@ def build_dashboard(page: ft.Page):
             page.run_task(_clear_after_delay)
         except Exception:
             pass
-
-    def _build_badge_shelf() -> ft.Container:
-        unlocked = dm.get_unlocked_badges()
-        if not unlocked:
-            return ft.Container(
-                content=ft.Text("No badges yet — keep going!", size=12,
-                                color="grey600", italic=True),
-                padding=ft.Padding(0, 4, 0, 4),
-            )
-        chips = []
-        for bid in unlocked:
-            defn = dm.BADGE_DEFINITIONS.get(bid, {})
-            chips.append(ft.Container(
-                content=ft.Row([
-                    ft.Text(defn.get("icon", "🏅"), size=18),
-                    ft.Text(defn.get("label", bid), size=12,
-                            color="#E0E0E0", weight=ft.FontWeight.W_500),
-                ], spacing=6),
-                bgcolor="rgba(255,255,255,0.06)",
-                border_radius=20,
-                padding=ft.Padding(10, 5, 12, 5),
-                tooltip=defn.get("desc", ""),
-            ))
-        return ft.Container(
-            content=ft.Column([
-                ft.Text("Achievements", size=13, color="#8E9AA6",
-                        weight=ft.FontWeight.W_600),
-                ft.Row(chips, spacing=8, wrap=True),
-            ], spacing=8),
-            bgcolor="#11151D", border_radius=10,
-            padding=ft.Padding(14, 10, 14, 10),
-        )
 
     def repaint_dashboard_ui():
         nonlocal time_offset
@@ -186,7 +158,13 @@ def build_dashboard(page: ft.Page):
             "Capital Resource Cost Proportional Allocation",
             m["category_expense_breakdown"], is_currency=True, currency_symbol=currency_symbol)
 
-        goal_pie_panel.content = build_upcoming_goal_pie_panel().content
+        goal_pie_panel.content = build_upcoming_goal_pie_panel(
+            current_interval=current_interval,
+            time_offset=time_offset,
+            target_dates=display_dates,
+        ).content
+
+        monthly_budget_chart.content = build_monthly_budget_chart().content
 
         expense_bar_graph.content = build_expense_trend_graph(
             current_interval, display_dates, raw_db_data.get("expenses", []), currency_symbol=currency_symbol)
@@ -194,12 +172,21 @@ def build_dashboard(page: ft.Page):
             raw_db_data.get("hourly_task_distribution", {}))
         streak_heatmap_panel.content = build_streak_heatmap_panel()
 
-        # ── Badge shelf ───────────────────────────────────────────────────────
-        badge_shelf_panel.content = _build_badge_shelf()
+        # ── Radar chart ───────────────────────────────────────────────────────
+        radar_chart_panel.content = build_radar_chart(
+            current_interval=current_interval,
+            time_offset=time_offset,
+            target_dates=display_dates,
+        ).content
 
         # ── Focus vs. Spending chart ──────────────────────────────────────────
         focus_spend_chart.content = build_focus_vs_spending_chart(
-            num_days=30, currency_symbol=currency_symbol)
+            num_days=30,
+            currency_symbol=currency_symbol,
+            current_interval=current_interval,
+            time_offset=time_offset,
+            target_dates=display_dates,
+        )
 
         try:
             card_focus.update()
@@ -210,10 +197,11 @@ def build_dashboard(page: ft.Page):
             expense_bar_graph.update()
             monthly_horizontal_graph.update()
             streak_heatmap_panel.update()
-            badge_shelf_panel.update()
             task_distribution_panel.update()
             expense_distribution_panel.update()
             goal_pie_panel.update()
+            monthly_budget_chart.update()
+            radar_chart_panel.update()
             focus_spend_chart.update()
             dashboard_layout_view.update()
         except Exception:
@@ -308,11 +296,6 @@ def build_dashboard(page: ft.Page):
         last_dismissed = dm.get_settings().get("last_summary_dismissed", "")
         return last_dismissed != _this_monday()
 
-    # FIX #12: Use page.open() / page.close() instead of placing ft.Banner
-    # directly inside the layout Column. In some Flet versions, Banner is not
-    # designed to be a layout child and may not slide in from the top correctly.
-    # Using page.open()/page.close() is the canonical API and works across all
-    # supported Flet versions.
     weekly_banner = ft.Banner(
         bgcolor="#1A2332",
         leading=ft.Icon(ft.Icons.INSIGHTS_ROUNDED, color="#00FFFF", size=32),
@@ -389,13 +372,15 @@ def build_dashboard(page: ft.Page):
         ft.Container(height=5),
         streak_heatmap_panel,
         ft.Container(height=5),
-        badge_shelf_panel,
-        ft.Container(height=5),
         monthly_horizontal_graph,
         ft.Container(height=5),
         chrono_bar_graph,
         ft.Container(height=5),
         ft.Row([task_distribution_panel, expense_distribution_panel, goal_pie_panel], spacing=12, alignment=ft.MainAxisAlignment.START),
+        ft.Container(height=5),
+        radar_chart_panel,
+        ft.Container(height=5),
+        monthly_budget_chart,
         ft.Container(height=5),
         expense_bar_graph,
         ft.Container(height=5),
@@ -403,10 +388,6 @@ def build_dashboard(page: ft.Page):
         ft.Container(height=5),
     ], expand=True, scroll=ft.ScrollMode.ALWAYS)
 
-    # FIX #12 (continued): weekly_banner is NO LONGER placed in this Column.
-    # It is opened/closed via page.open() / page.close() above and in
-    # _dismiss_banner(). The layout Column now only contains header_bar and
-    # dashboard_scroll_body.
     dashboard_layout_view = ft.Column(
         [header_bar, dashboard_scroll_body],
         expand=True,

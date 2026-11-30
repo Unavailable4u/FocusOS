@@ -1,0 +1,5 @@
+matplotlib imported successfully
+Saved plot to matplotlib_test_output.png
+
+C:\Users\LENOVO\AppData\Local\Temp\tmp71518g2u.py:62: UserWarning: FigureCanvasAgg is non-interactive, and thus cannot be shown
+  plt.show()

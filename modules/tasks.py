@@ -13,11 +13,6 @@ from modules.glass_theme import create_glass_card
 from modules.file_dialogs import pick_save_path   # ← P4-T2
 
 # ── Native desktop notifications (Windows only) ──────────────────────────────
-# Same pattern as modules/pomodoro/pomodoro.py: win10toast wraps the Windows
-# balloon-notification API and isn't importable on macOS/Linux, so the import
-# itself is gated behind os.name == "nt" *and* wrapped in try/except — either
-# guard alone would be enough, but together they mean this file behaves
-# identically on every platform even if win10toast is missing or broken.
 _toaster = None
 if os.name == "nt":
     try:
@@ -28,11 +23,6 @@ if os.name == "nt":
 
 
 def _notify(title: str, message: str, duration: int = 5) -> None:
-    """
-    Fires a native Windows toast. No-op on any other platform, and any
-    failure (missing dependency, OS-level toast error) is swallowed so it
-    can never block or crash app startup.
-    """
     if _toaster is None:
         return
     try:
@@ -42,18 +32,6 @@ def _notify(title: str, message: str, duration: int = 5) -> None:
 
 
 def check_overdue_tasks_and_notify() -> int:
-    """
-    Scans all incomplete tasks for a due_date in the past and fires a single
-    summary toast if any are found.
-
-    Intended to be called once on app launch (e.g. from main.py's _launch(),
-    after onboarding completes) — not on every render of the Tasks tab,
-    since that would re-fire the toast on every navigation.
-
-    Returns the number of overdue tasks found (0 if none, or if win10toast
-    isn't available — the count is still useful for callers that want to
-    show their own in-app banner instead of/in addition to the toast).
-    """
     try:
         data = dm.load_data()
         tasks = data.get("tasks", [])
@@ -85,10 +63,10 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
     search_query = (initial_query or "").strip().lower()
 
     QUADRANT_CONFIGS = {
-        1: {"label": "Urgent & Important", "color": "#FF4B4B"},      # Red
-        2: {"label": "Important, Not Urgent", "color": "#66FCF1"},   # Cyan
-        3: {"label": "Urgent, Not Important", "color": "#FF9800"},   # Orange
-        4: {"label": "Backlog / Eliminate", "color": "#95A5A6"}      # Slate Gray
+        1: {"label": "Urgent & Important", "color": "#FF4B4B"},
+        2: {"label": "Important, Not Urgent", "color": "#66FCF1"},
+        3: {"label": "Urgent, Not Important", "color": "#FF9800"},
+        4: {"label": "Backlog / Eliminate", "color": "#95A5A6"}
     }
 
     def get_task_invested_time(task_title):
@@ -111,29 +89,22 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
             return f"{hours}h {mins}m" if mins > 0 else f"{hours}h"
         return f"{mins}m"
 
-    # ── P4-T2: export via user-chosen save location ───────────────────────────
     def export_tasks_csv(e):
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         suggested = f"focusos_tasks_{timestamp}.csv"
 
         def on_save_result(path: str | None) -> None:
             if not path:
-                # User cancelled — do nothing
                 return
-
-            # Ensure the file has a .csv extension even if the OS dialog dropped it
             if not path.lower().endswith(".csv"):
                 path += ".csv"
-
             ok = dm.export_tasks_csv(path)
-
             if ok:
                 msg = f"Exported {len(dm.load_data().get('tasks', []))} task(s) → {path}"
                 color = "#81C784"
             else:
                 msg = f"Export failed — could not write to {path}"
                 color = "#FF4B4B"
-
             page.open(ft.SnackBar(
                 content=ft.Text(msg, color="#FFFFFF"),
                 bgcolor=color,
@@ -147,7 +118,6 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
             suggested_name=suggested,
             allowed_extensions=["csv"],
         )
-    # ─────────────────────────────────────────────────────────────────────────
 
     def add_task_clicked(e):
         nonlocal editing_task_id
@@ -259,7 +229,7 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
             icon_color="#00FFFF",
             icon_size=16,
             tooltip="Focus on this task",
-            visible=on_focus_task is not None,
+            visible=(on_focus_task is not None) and (not task["completed"]),
             on_click=handle_focus_click,
         )
 
@@ -414,7 +384,6 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
         if not is_initial_load:
             page.update()
 
-    # --- UI CONTROLS ENGINE ---
     def handle_search_change(e):
         nonlocal search_query
         search_query = (search_field.value or "").strip().lower()
@@ -447,9 +416,6 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
         raw = _pending_due["value"]
         if raw is None:
             return
-        # Flet's DatePicker fires with a midnight-UTC datetime, which rolls
-        # back one calendar day once converted to a UTC+ local timezone.
-        # Adding a day compensates, matching the dashboard/expenses pickers.
         picked = (raw.date() + timedelta(days=1)
                   if hasattr(raw, "date") and callable(raw.date)
                   else raw + timedelta(days=1))
@@ -477,12 +443,11 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
 
     due_date_picker_row = ft.Row([
         due_date_display,
-        ft.IconButton(ft.Icons.CALENDAR_MONTH_ROUNDED, icon_color="#45A29E", tooltip="Pick due date",on_click=lambda e: (setattr(due_date_picker, 'open', True), page.update())),
+        ft.IconButton(ft.Icons.CALENDAR_MONTH_ROUNDED, icon_color="#45A29E", tooltip="Pick due date", on_click=lambda e: (setattr(due_date_picker, 'open', True), page.update())),
         ft.IconButton(ft.Icons.CLOSE_ROUNDED, icon_color="#8E9AA6", icon_size=16, tooltip="Clear due date", on_click=clear_due_date),
     ], spacing=0)
 
     submit_btn = ft.FilledButton("Add to Matrix", icon=ft.Icons.ADD_ROUNDED, style=ft.ButtonStyle(bgcolor="#1F2833", color="#66FCF1"), on_click=add_task_clicked)
-    # P4-T2: export_feedback Text control removed; feedback now surfaces via SnackBar
     export_btn = ft.IconButton(ft.Icons.DOWNLOAD_ROUNDED, icon_color="#45A29E", tooltip="Export tasks to CSV", on_click=export_tasks_csv)
 
     left_pane = ft.Container(expand=True, padding=2)
@@ -502,7 +467,6 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
             ft.Row([search_field, export_btn], spacing=10),
         ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
         ft.Row([task_input, comment_input, quadrant_dropdown, due_date_picker_row, submit_btn], spacing=10),
-        # export_feedback row intentionally removed — SnackBar handles feedback now
         ft.Divider(height=15, color="#243142"),
         dual_view_matrix
     ], expand=True)

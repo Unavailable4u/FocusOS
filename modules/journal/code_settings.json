@@ -1,0 +1,6 @@
+{
+  "python_path": "D:\\python\\python.exe",
+  "custom_runners": {
+    "bash": "D:\\Git\\bin\\bash.exe"
+  }
+}
