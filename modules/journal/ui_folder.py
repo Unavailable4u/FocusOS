@@ -39,6 +39,7 @@ removed, and returns a bool.  No changes to storage logic were needed.
 """
 from __future__ import annotations
 import flet as ft
+from ..color_utils import with_alpha
 from ..flet_compat import show_dialog, show_snackbar
 from datetime import datetime, timedelta, date as date_type
 from typing import Callable
@@ -294,7 +295,7 @@ def build_folder_page(
             is_active  = (m == active_month)
 
             if is_active:
-                bg     = f"{ACCENT}22"
+                bg     = with_alpha(ACCENT, 0x22)
                 border = ACCENT
                 color  = ACCENT
             elif is_current:
@@ -370,7 +371,7 @@ def build_folder_page(
         return ft.Container(
             content=ft.Text(cat, size=11,
                             color=ACCENT if selected else TEXT_DIM),
-            bgcolor=f"{ACCENT}18" if selected else "rgba(255,255,255,0.04)",
+            bgcolor=with_alpha(ACCENT, 0x18) if selected else "rgba(255,255,255,0.04)",
             border=ft.Border(
                 top=ft.BorderSide(1, ACCENT if selected else BORDER),
                 right=ft.BorderSide(1, ACCENT if selected else BORDER),
@@ -422,12 +423,12 @@ def build_folder_page(
         cat_row = ft.Row(
             [ft.Container(
                 content=ft.Text(c, size=9, color=ACCENT),
-                bgcolor=f"{ACCENT}12",
+                bgcolor=with_alpha(ACCENT, 0x12),
                 border=ft.Border(
-                    top=ft.BorderSide(1, f"{ACCENT}30"),
-                    right=ft.BorderSide(1, f"{ACCENT}30"),
-                    bottom=ft.BorderSide(1, f"{ACCENT}30"),
-                    left=ft.BorderSide(1, f"{ACCENT}30"),
+                    top=ft.BorderSide(1, with_alpha(ACCENT, 0x30)),
+                    right=ft.BorderSide(1, with_alpha(ACCENT, 0x30)),
+                    bottom=ft.BorderSide(1, with_alpha(ACCENT, 0x30)),
+                    left=ft.BorderSide(1, with_alpha(ACCENT, 0x30)),
                 ),
                 border_radius=10,
                 padding=ft.Padding(6, 2, 6, 2),
@@ -488,7 +489,7 @@ def build_folder_page(
                             f"{mood_emoji(mood_v)} {mood_word(mood_v)}",
                             size=11, color=mood_color(mood_v),
                         ),
-                        bgcolor=f"{mood_color(mood_v)}1A",
+                        bgcolor=with_alpha(mood_color(mood_v), 0x1A),
                         border_radius=20,
                         padding=ft.Padding(8, 3, 8, 3),
                     ),
@@ -516,7 +517,7 @@ def build_folder_page(
                     ft.Container(expand=True),
                     ft.IconButton(
                         icon=ft.Icons.DELETE_OUTLINE_ROUNDED,
-                        icon_size=18, icon_color="#FF4B4B40",
+                        icon_size=18, icon_color="#40FF4B4B",
                         tooltip="Delete entry",
                         on_click=_make_del_click(),
                     ),

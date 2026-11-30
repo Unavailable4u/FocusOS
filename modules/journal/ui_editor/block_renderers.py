@@ -129,7 +129,7 @@ def _render_block_edit(
             tooltip="Add block below",
             items=add_menu_items,
         ),
-        ft.IconButton(ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=14, icon_color="#FF4B4B60", tooltip="Delete block", on_click=_del_block),
+        ft.IconButton(ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=14, icon_color="#60FF4B4B", tooltip="Delete block", on_click=_del_block),
     ], spacing=0)
 
     # ── Collapsed view ────────────────────────────────────────────────────────
@@ -141,7 +141,7 @@ def _render_block_edit(
                 block_toolbar,
                 ft.Text(_preview_text, size=12, color="rgba(255,255,255,0.3)", italic=True),
             ], spacing=4),
-            bgcolor="#13192300",
+            bgcolor="#00131923",
             border=ft.Border(
                 top=ft.BorderSide(1, "rgba(255,255,255,0.06)"),
                 right=ft.BorderSide(1, "rgba(255,255,255,0.06)"),
@@ -168,7 +168,7 @@ def _render_block_edit(
     # ── Wrap in DragTarget container ──────────────────────────────────────────
     block_container = ft.Container(
         content=ft.Column([block_toolbar, editor], spacing=6),
-        bgcolor="#13192300",
+        bgcolor="#00131923",
         border=ft.Border(
             top=ft.BorderSide(1, "rgba(255,255,255,0.06)"),
             right=ft.BorderSide(1, "rgba(255,255,255,0.06)"),

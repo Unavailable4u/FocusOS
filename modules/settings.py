@@ -960,7 +960,7 @@ def build_settings(page: ft.Page):
                     icon=ft.Icons.DELETE_SWEEP_ROUNDED,
                     style=ft.ButtonStyle(
                         color="#FF4B4B",
-                        side=ft.BorderSide(1, "#FF4B4B40"),
+                        side=ft.BorderSide(1, "#40FF4B4B"),
                         shape=ft.RoundedRectangleBorder(radius=8),
                     ),
                     on_click=clear_focus_logs,

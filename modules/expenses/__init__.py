@@ -7,6 +7,7 @@ from .engine import load_expense_data, save_expense_data, get_filter_date_range,
 from modules.color_palette import get_expense_color
 from modules.file_dialogs import pick_save_path   # ← P4-T3
 from modules.flet_compat import show_snackbar
+from modules.date_picker import pick_date
 
 # Budget progress bar colours
 _BUDGET_OK      = "#00E676"   # green  — under 80 %
@@ -41,67 +42,29 @@ def build_expenses(page: ft.Page, initial_query: str = None):
         # category is currently selected in manage_cat_dropdown.
         _sync_budget_field_to_selected_cat()
 
-    # ── FILTER DATE PICKER ────────────────────────────────────────────────────
-    _pending_anchor = {"value": None}
-
-    def handle_anchor_date_change(e):
-        if e.control.value:
-            _pending_anchor["value"] = e.control.value
-
-    def handle_anchor_date_dismiss(e):
+    # ── DATE PICKERS ──────────────────────────────────────────────────────────
+    # Created on click by modules.date_picker.pick_date, so nothing is added to
+    # the page on every visit.
+    def _set_anchor_date(day):
         nonlocal selected_anchor_date
-        raw = _pending_anchor["value"]
-        if raw is None:
-            return
-        picked = (raw.date() + timedelta(days=1)
-                  if hasattr(raw, "date") and callable(raw.date)
-                  else raw + timedelta(days=1))
-        selected_anchor_date = picked
+        selected_anchor_date = day
         refresh_expense_view()
-        _pending_anchor["value"] = None
-
-    anchor_picker_dialog = ft.DatePicker(
-        first_date=datetime(2020, 1, 1), last_date=datetime(2030, 12, 31),
-        on_change=handle_anchor_date_change,
-        on_dismiss=handle_anchor_date_dismiss,
-    )
-    if anchor_picker_dialog not in page.overlay:
-        page.overlay.append(anchor_picker_dialog)
 
     def trigger_anchor_calendar(e):
-        anchor_picker_dialog.open = True
-        page.update()
+        pick_date(page, _set_anchor_date, current=selected_anchor_date)
 
-    # ── ENTRY DATE PICKER ─────────────────────────────────────────────────────
-    _pending_entry = {"value": None}
-
-    def handle_entry_date_change(e):
-        if e.control.value:
-            _pending_entry["value"] = e.control.value
-
-    def handle_entry_date_dismiss(e):
-        raw = _pending_entry["value"]
-        if raw is None:
-            return
-        picked = (raw.date() + timedelta(days=1)
-                  if hasattr(raw, "date") and callable(raw.date)
-                  else raw + timedelta(days=1))
-        expense_date_input.value = picked.strftime("%Y-%m-%d")
+    def _set_entry_date(day):
+        expense_date_input.value = day.strftime("%Y-%m-%d")
         try: expense_date_input.update()
         except Exception: pass
-        _pending_entry["value"] = None
-
-    entry_picker_dialog = ft.DatePicker(
-        first_date=datetime(2020, 1, 1), last_date=datetime(2030, 12, 31),
-        on_change=handle_entry_date_change,
-        on_dismiss=handle_entry_date_dismiss,
-    )
-    if entry_picker_dialog not in page.overlay:
-        page.overlay.append(entry_picker_dialog)
 
     def trigger_entry_calendar(e):
-        entry_picker_dialog.open = True
-        page.update()
+        try:
+            current = datetime.strptime(expense_date_input.value, "%Y-%m-%d").date()
+        except (TypeError, ValueError):
+            current = None
+        pick_date(page, _set_entry_date, current=current,
+                  help_text="Date of this expense")
 
     # ── P4-T3: export via user-chosen save location ───────────────────────────
     def export_expenses_csv(e):

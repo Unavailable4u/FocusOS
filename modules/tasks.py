@@ -1,7 +1,7 @@
 import flet as ft
 import sys
 import os
-from datetime import datetime, timedelta
+from datetime import datetime
 
 try:
     import data_manager as dm
@@ -12,6 +12,7 @@ except ModuleNotFoundError:
 from modules.glass_theme import create_glass_card
 from modules.file_dialogs import pick_save_path   # ← P4-T2
 from modules.flet_compat import show_snackbar
+from modules.date_picker import pick_date
 
 # ── Native desktop notifications (Windows only) ──────────────────────────────
 _toaster = None
@@ -397,35 +398,20 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
         ], width=240
     )
 
-    _pending_due = {"value": None}
-
-    def handle_due_date_change(e):
-        if e.control.value:
-            _pending_due["value"] = e.control.value
-
-    def handle_due_date_dismiss(e):
-        raw = _pending_due["value"]
-        if raw is None:
-            return
-        picked = (raw.date() + timedelta(days=1)
-                  if hasattr(raw, "date") and callable(raw.date)
-                  else raw + timedelta(days=1))
-        due_date_display.value = picked.strftime("%Y-%m-%d")
+    def _set_due_date(day):
+        due_date_display.value = day.strftime("%Y-%m-%d")
         page.update()
-        _pending_due["value"] = None
+
+    def open_due_date_picker(e):
+        try:
+            current = datetime.strptime(due_date_display.value, "%Y-%m-%d").date()
+        except (TypeError, ValueError):
+            current = None
+        pick_date(page, _set_due_date, current=current, help_text="Due date")
 
     def clear_due_date(e):
         due_date_display.value = ""
         page.update()
-
-    due_date_picker = ft.DatePicker(
-        first_date=datetime(2020, 1, 1),
-        last_date=datetime(2100, 12, 31),
-        on_change=handle_due_date_change,
-        on_dismiss=handle_due_date_dismiss,
-    )
-    if due_date_picker not in page.overlay:
-        page.overlay.append(due_date_picker)
 
     due_date_display = ft.TextField(
         label="Due Date (optional)", label_style=ft.TextStyle(color="#45A29E"),
@@ -434,7 +420,7 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
 
     due_date_picker_row = ft.Row([
         due_date_display,
-        ft.IconButton(ft.Icons.CALENDAR_MONTH_ROUNDED, icon_color="#45A29E", tooltip="Pick due date", on_click=lambda e: (setattr(due_date_picker, 'open', True), page.update())),
+        ft.IconButton(ft.Icons.CALENDAR_MONTH_ROUNDED, icon_color="#45A29E", tooltip="Pick due date", on_click=open_due_date_picker),
         ft.IconButton(ft.Icons.CLOSE_ROUNDED, icon_color="#8E9AA6", icon_size=16, tooltip="Clear due date", on_click=clear_due_date),
     ], spacing=0)
 

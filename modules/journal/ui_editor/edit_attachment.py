@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 
 import flet as ft
+from ...color_utils import with_alpha
 
 from .constants import BORDER, ACCENT, BG_CARD2, TEXT_DIM, BLOCK_ICONS
 from .constants import _detect_file_type, _file_type_label
@@ -60,7 +61,7 @@ def _render_attachment_edit(
             icon=ft.Icons.UPLOAD_FILE_ROUNDED,
             style=ft.ButtonStyle(
                 color=ACCENT,
-                side=ft.BorderSide(1, f"{ACCENT}40"),
+                side=ft.BorderSide(1, with_alpha(ACCENT, 0x40)),
                 shape=ft.RoundedRectangleBorder(radius=8),
             ),
             on_click=lambda e: open_picker("attachment", None, bid),

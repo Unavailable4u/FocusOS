@@ -9,6 +9,7 @@ from .charts import create_stat_card, build_proportional_share_panel, build_upco
 from .streaks import build_streak_heatmap_panel
 from ..quotes import get_quote_for_today
 from ..flet_compat import close_dialog, show_dialog
+from ..date_picker import pick_date
 
 log = logging.getLogger("focusos")
 
@@ -262,21 +263,8 @@ def build_dashboard(page: ft.Page):
             time_offset += 1
             repaint_dashboard_ui()
 
-    _pending_date = {"value": None}
-
-    def handle_anchor_date_change(e):
-        if e.control.value:
-            _pending_date["value"] = e.control.value
-
-    def handle_anchor_date_dismiss(e):
+    def _jump_to_day(selected_day):
         nonlocal time_offset
-        raw = _pending_date["value"]
-        if raw is None:
-            return
-        if hasattr(raw, "date"):
-            selected_day = raw.date() + timedelta(days=1)
-        else:
-            selected_day = raw + timedelta(days=1)
         today_day = datetime.now().date()
         delta     = selected_day - today_day
         if current_interval == "Daily":
@@ -285,21 +273,15 @@ def build_dashboard(page: ft.Page):
             time_offset = delta.days // 7
         else:
             time_offset = delta.days // 30
-        _pending_date["value"] = None
         repaint_dashboard_ui()
 
-    anchor_picker_dialog = ft.DatePicker(
-        first_date=datetime(2020, 1, 1),
-        last_date=datetime(2030, 12, 31),
-        on_change=handle_anchor_date_change,
-        on_dismiss=handle_anchor_date_dismiss,
-    )
-    if anchor_picker_dialog not in page.overlay:
-        page.overlay.append(anchor_picker_dialog)
-
     def trigger_anchor_calendar(e):
-        anchor_picker_dialog.open = True
-        page.update()
+        # The dashboard only looks back (step_forward stops at 0), so the
+        # calendar ends today.
+        today = datetime.now().date()
+        current = today + timedelta(days=time_offset) if current_interval == "Daily" else None
+        pick_date(page, _jump_to_day, current=current,
+                  last_date=datetime.combine(today, datetime.min.time()))
 
     # ── Weekly Summary Banner ─────────────────────────────────────────────────
     def _this_monday() -> str:

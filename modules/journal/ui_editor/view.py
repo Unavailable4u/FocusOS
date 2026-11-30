@@ -173,10 +173,10 @@ def _view_code(content: str, meta: dict, page: ft.Page, bid: str = "") -> ft.Con
             content=ft.Column(output_items, spacing=6),
             bgcolor="#0a1a0a", border_radius=6, padding=10,
             border=ft.Border(
-                top=ft.BorderSide(1, "#69F0AE30"),
-                right=ft.BorderSide(1, "#69F0AE30"),
-                bottom=ft.BorderSide(1, "#69F0AE30"),
-                left=ft.BorderSide(1, "#69F0AE30"),
+                top=ft.BorderSide(1, "#3069F0AE"),
+                right=ft.BorderSide(1, "#3069F0AE"),
+                bottom=ft.BorderSide(1, "#3069F0AE"),
+                left=ft.BorderSide(1, "#3069F0AE"),
             ),
         ))
 
@@ -244,10 +244,10 @@ def _view_attachment(content: str, meta: dict) -> ft.Control:
         border_radius=8,
         padding=12,
         border=ft.Border(
-            top=ft.BorderSide(1, "#69F0AE30"),
-            right=ft.BorderSide(1, "#69F0AE30"),
-            bottom=ft.BorderSide(1, "#69F0AE30"),
-            left=ft.BorderSide(1, "#69F0AE30"),
+            top=ft.BorderSide(1, "#3069F0AE"),
+            right=ft.BorderSide(1, "#3069F0AE"),
+            bottom=ft.BorderSide(1, "#3069F0AE"),
+            left=ft.BorderSide(1, "#3069F0AE"),
         ),
         on_click=_open_ext,
         ink=True,

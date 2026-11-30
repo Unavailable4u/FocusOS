@@ -108,10 +108,10 @@ def _render_code_edit(
             content=ft.Column(items, spacing=6),
             bgcolor="#0a1a0a", border_radius=6, padding=10,
             border=ft.Border(
-                top=ft.BorderSide(1, "#69F0AE30"),
-                right=ft.BorderSide(1, "#69F0AE30"),
-                bottom=ft.BorderSide(1, "#69F0AE30"),
-                left=ft.BorderSide(1, "#69F0AE30"),
+                top=ft.BorderSide(1, "#3069F0AE"),
+                right=ft.BorderSide(1, "#3069F0AE"),
+                bottom=ft.BorderSide(1, "#3069F0AE"),
+                left=ft.BorderSide(1, "#3069F0AE"),
             ),
         )
 

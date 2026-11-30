@@ -13,10 +13,12 @@ All mutable state is passed in via *st* and the callback parameters;
 nothing is read from module-level globals.
 """
 from __future__ import annotations
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import flet as ft
+from ...color_utils import with_alpha
 from ...flet_compat import show_dialog
+from ...date_picker import pick_date
 
 from .constants import (
     BG_CARD, BG_CARD2, ACCENT, BORDER, TEXT_DIM,
@@ -69,7 +71,7 @@ def _build_header(
                         f"{mood_emoji(mood_v)} {mood_word(mood_v)}",
                         size=12, color=mood_color(mood_v),
                     ),
-                    bgcolor=f"{mood_color(mood_v)}1A",
+                    bgcolor=with_alpha(mood_color(mood_v), 0x1A),
                     border_radius=20,
                     padding=ft.Padding(8, 3, 8, 3),
                 ),
@@ -78,12 +80,12 @@ def _build_header(
                 [
                     ft.Container(
                         content=ft.Text(c, size=10, color=ACCENT),
-                        bgcolor=f"{ACCENT}12",
+                        bgcolor=with_alpha(ACCENT, 0x12),
                         border=ft.Border(
-                            top=ft.BorderSide(1, f"{ACCENT}30"),
-                            right=ft.BorderSide(1, f"{ACCENT}30"),
-                            bottom=ft.BorderSide(1, f"{ACCENT}30"),
-                            left=ft.BorderSide(1, f"{ACCENT}30"),
+                            top=ft.BorderSide(1, with_alpha(ACCENT, 0x30)),
+                            right=ft.BorderSide(1, with_alpha(ACCENT, 0x30)),
+                            bottom=ft.BorderSide(1, with_alpha(ACCENT, 0x30)),
+                            left=ft.BorderSide(1, with_alpha(ACCENT, 0x30)),
                         ),
                         border_radius=10,
                         padding=ft.Padding(6, 2, 6, 2),
@@ -221,7 +223,7 @@ def _build_header(
     def _make_chip(c: str, is_orphan: bool = False) -> ft.Control:
         selected       = c in cats
         is_sel_color   = ACCENT if selected else TEXT_DIM
-        is_sel_bgcolor = f"{ACCENT}14" if selected else "rgba(255,255,255,0.04)"
+        is_sel_bgcolor = with_alpha(ACCENT, 0x14) if selected else "rgba(255,255,255,0.04)"
         is_sel_border  = ACCENT if selected else BORDER
 
         label: ft.Control
@@ -229,7 +231,7 @@ def _build_header(
             label = ft.Text(
                 f"{c} ⚠",
                 size=10,
-                color="rgba(255,255,255,0.3)" if not selected else f"{ACCENT}80",
+                color="rgba(255,255,255,0.3)" if not selected else with_alpha(ACCENT, 0x80),
                 italic=True,
                 tooltip="Removed from master list — still tagged on this entry",
             )
@@ -239,14 +241,14 @@ def _build_header(
         del_btn = ft.IconButton(
             icon=ft.Icons.CLOSE_ROUNDED,
             icon_size=10,
-            icon_color="#FF4B4B60",
+            icon_color="#60FF4B4B",
             tooltip=f"Remove '{c}' from master list",
             padding=ft.Padding(0, 0, 0, 0),
             on_click=lambda e, name=c: _remove_master_cat(name),
         )
 
         def _on_del_hover(e, btn=del_btn):
-            btn.icon_color = "#FF4B4B" if e.data == "true" else "#FF4B4B60"
+            btn.icon_color = "#FF4B4B" if e.data == "true" else "#60FF4B4B"
             try:
                 btn.update()
             except Exception:
@@ -289,42 +291,23 @@ def _build_header(
     )
 
     # ── Date picker ───────────────────────────────────────────────────────────
-    _pending_date: dict = {"value": None}
-
-    def _handle_date_chg(e) -> None:
-        if e.control.value:
-            _pending_date["value"] = e.control.value
-
-    def _handle_date_dismiss(e) -> None:
-        raw = _pending_date["value"]
-        if raw is None:
-            return
-        # Flet DatePicker returns midnight of the chosen date in local time;
-        # adding one day corrects for UTC-offset truncation on some platforms.
-        picked = (
-            raw.date() + timedelta(days=1)
-            if hasattr(raw, "date")
-            else raw + timedelta(days=1)
-        )
-        entry["date"] = picked.strftime("%Y-%m-%d")
+    def _set_entry_date(day) -> None:
+        entry["date"] = day.strftime("%Y-%m-%d")
         mark_dirty_fn()
         rebuild_fn()
-        _pending_date["value"] = None
 
-    dp = ft.DatePicker(
-        first_date=datetime(2020, 1, 1),
-        last_date=datetime(2035, 12, 31),
-    )
-    dp.on_change  = _handle_date_chg
-    dp.on_dismiss = _handle_date_dismiss
-    if dp not in page.overlay:
-        page.overlay.append(dp)
+    def _open_date_picker(e) -> None:
+        try:
+            current = datetime.strptime(entry.get("date", ""), "%Y-%m-%d").date()
+        except (TypeError, ValueError):
+            current = None
+        pick_date(page, _set_entry_date, current=current, help_text="Entry date")
 
     date_btn = ft.TextButton(
         disp_date,
         icon=ft.Icons.CALENDAR_MONTH_ROUNDED,
         style=ft.ButtonStyle(color=TEXT_DIM),
-        on_click=lambda e: (setattr(dp, "open", True), page.update()),
+        on_click=_open_date_picker,
     )
 
     # ── Assemble edit header ──────────────────────────────────────────────────
