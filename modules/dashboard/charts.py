@@ -176,7 +176,11 @@ def build_upcoming_goal_pie_panel(
     total_done   = sum(d["done_mins"] for d in day_data)
     total_goal   = daily_goal * n_days
     agg_pct      = min(100, int((total_done / total_goal) * 100)) if total_goal > 0 else 0
-    avg_pct      = int(sum(d["pct"] for d in day_data) / n_days)
+    # The per-day average covers only days that have happened: the current week
+    # or month still has days to come, and those are not "0%" yet.
+    today_str    = datetime.now().date().strftime("%Y-%m-%d")
+    past_days    = [d for d in day_data if d["date"] <= today_str]
+    avg_pct      = int(sum(d["pct"] for d in past_days) / len(past_days)) if past_days else 0
 
     # Interval label
     if current_interval == "Daily":
@@ -345,11 +349,9 @@ def build_focus_vs_spending_chart(
         target_dates = get_target_dates(current_interval, time_offset)
 
     # Get data for target dates only
-    all_rows  = get_focus_vs_spending_by_day(max(len(target_dates), num_days))
-    date_set  = set(target_dates)
-    rows = [r for r in all_rows if r["date"] in date_set]
-    if not rows:
-        rows = all_rows[-len(target_dates):]
+    # Ask for the period's own dates: a past week or month is outside "the last
+    # 30 days", and used to fall back to showing today's numbers under it.
+    rows = get_focus_vs_spending_by_day(dates=target_dates)
 
     all_focus = [r["focus_mins"] for r in rows]
     all_spend = [r["spend"]      for r in rows]
@@ -871,8 +873,8 @@ def build_radar_chart(
 
     subtitle_map = {
         "Daily":   "Today's Performance",
-        "Weekly":  "7-Day Performance",
-        "Monthly": "30-Day Performance",
+        "Weekly":  "Weekly Performance",
+        "Monthly": "Monthly Performance",
     }
     subtitle = subtitle_map.get(current_interval, "Performance")
 

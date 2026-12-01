@@ -239,7 +239,7 @@ def build_chrono_timeline_graph(current_interval, distribution_dict, target_date
     subtitle = (
         "Hourly Focus Breakdown"
         if current_interval == "Daily"
-        else ("7-Day Focus Trend" if current_interval == "Weekly" else "30-Day Focus Overview")
+        else ("Weekly Focus Trend" if current_interval == "Weekly" else "Monthly Focus Overview")
     )
 
     return ft.Container(

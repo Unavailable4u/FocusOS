@@ -35,6 +35,13 @@ Focus sessions (fix 04):
     save_focus_session().
   * focus_logs and hourly_task_distribution are derived from that record and
     updated in the same write, so saving a session again never counts it twice.
+
+Dashboard (fix 08):
+  * Completing a task stamps it with "completed_at" (local date and time);
+    un-completing it clears the stamp. The dashboard counts a task in the
+    period it was completed in. Tasks completed before this fix have no date.
+  * BADGE_DEFINITIONS is back (fix 01 dropped it while the dashboard still
+    reads it).
 """
 
 import csv
@@ -59,6 +66,21 @@ _LEGACY_FILENAME = "data.json"
 
 SNAPSHOT_KEEP = 14          # daily snapshots kept in backups/
 _IO_RETRIES = 5             # Windows: AV / OneDrive can briefly lock files
+
+# ── Badge definitions ─────────────────────────────────────────────────────────
+
+BADGE_DEFINITIONS = {
+    "first_focus":        {"label": "First Focus",        "icon": "🎯", "desc": "Complete your first focus session"},
+    "streak_3":           {"label": "3-Day Streak",        "icon": "🔥", "desc": "3 consecutive days of reaching your daily focus goal"},
+    "streak_7":           {"label": "Week Warrior",        "icon": "⚡", "desc": "7-day focus streak"},
+    "streak_30":          {"label": "Iron Discipline",     "icon": "💎", "desc": "30-day focus streak"},
+    "tasks_10":           {"label": "Task Crusher",        "icon": "✅", "desc": "Complete 10 tasks"},
+    "tasks_50":           {"label": "Productivity Master", "icon": "🏆", "desc": "Complete 50 tasks"},
+    "budget_month":       {"label": "Budget Hero",         "icon": "💰", "desc": "Finish a full calendar month under budget"},
+    "focus_10h":          {"label": "Deep Worker",         "icon": "🧠", "desc": "Log 10 total hours of focus"},
+    "focus_100h":         {"label": "Century Club",        "icon": "🌟", "desc": "Log 100 total hours of focus"},
+    "expense_logged_10":  {"label": "Accountant",          "icon": "📊", "desc": "Log 10 expenses"},
+}
 
 
 def _default_data_dir() -> str:
@@ -690,10 +712,21 @@ def add_task(title, quadrant, due_date=None, comment=None):
 
 
 def toggle_task_completion(task_id):
+    """
+    Flips a task between open and done.
+
+    Done tasks get "completed_at" (local time, ISO 8601, seconds); reopening a
+    task removes it. The dashboard uses it to count tasks per day, week and
+    month.
+    """
     data = load_data()
     for task in data["tasks"]:
         if task.get("id") == task_id:
-            task["completed"] = not task["completed"]
+            task["completed"] = not task.get("completed", False)
+            if task["completed"]:
+                task["completed_at"] = datetime.now().isoformat(timespec="seconds")
+            else:
+                task.pop("completed_at", None)
             save_data(data)
             return True
     return False

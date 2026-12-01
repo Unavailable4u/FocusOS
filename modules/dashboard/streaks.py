@@ -213,7 +213,7 @@ def _build_focus_dna_panel(num_days: int) -> ft.Container:
     active_days = sum(1 for m in minutes_map.values() if m > 0)
     consistency = int((active_days / num_days) * 100) if num_days > 0 else 0
 
-    streak      = engine.calculate_focus_streak()
+    streak      = engine.get_focus_streak()
 
     DAY_SHORT   = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
     BAR_H       = 56
@@ -363,7 +363,7 @@ def _build_badge_shelf_inline() -> ft.Container:
 
 
 def build_streak_heatmap_panel(num_days: int = LOOKBACK_DAYS) -> ft.Container:
-    streak = engine.calculate_focus_streak()
+    streak = engine.get_focus_streak()
     streak_label = f"{streak} day{'s' if streak != 1 else ''}"
 
     heatmap_section = ft.Column([

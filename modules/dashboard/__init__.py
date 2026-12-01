@@ -3,7 +3,9 @@ from datetime import datetime, timedelta
 import data_manager as dm
 import asyncio
 import logging
-from .engine import parse_aggregated_metrics, get_date_range_display_string, get_focus_streak, calculate_focus_streak, get_weekly_summary, evaluate_and_unlock_badges, get_focus_vs_spending_by_day
+from .engine import (parse_aggregated_metrics, get_date_range_display_string, get_focus_streak,
+                     streak_goal_minutes, get_weekly_summary, evaluate_and_unlock_badges,
+                     offset_for_date, anchor_date)
 from .timelines import build_chrono_timeline_graph, build_expense_trend_graph, build_monthly_horizontal_focus_graph
 from .charts import create_stat_card, build_proportional_share_panel, build_upcoming_goal_pie_panel, build_focus_vs_spending_chart, build_monthly_budget_chart, build_radar_chart
 from .streaks import build_streak_heatmap_panel
@@ -130,33 +132,38 @@ def build_dashboard(page: ft.Page):
             f"FOCUS TIME TRACKED ({current_interval.upper()})",
             f"{f_hours}h {int(f_mins)}m",
             "Productive focus allocation", "#00FFFF")
+        tasks_subtitle = f"Active backlog remaining: {m['pending_tasks']}"
+        if m["completed_undated"]:
+            tasks_subtitle += f"  ·  {m['completed_undated']} done earlier (no date)"
         card_tasks.content    = create_stat_card(
-            "MATRIX TOTAL ACTIONS",
+            "TASKS COMPLETED",
             f"{m['completed_tasks']}",
-            f"Active backlog remaining: {m['pending_tasks']}", "#00E676")
+            tasks_subtitle, "#00E676")
         card_expenses.content = create_stat_card(
             "CONSOLIDATED BURNS TALLY",
             f"{currency_symbol}{m['total_expense']:,.2f}",
             "Tracked financial outbounds", "#FF9100")
 
-        streak = get_focus_streak()
+        # One streak rule for the card, the header badge, the heat-map and the
+        # radar: a day counts when focus reaches the daily goal.
+        streak    = get_focus_streak()
+        goal_mins = int(streak_goal_minutes())
         if streak == 0:
             streak_value    = "0 days"
-            streak_subtitle = "Log 25+ min today to start your streak!"
+            streak_subtitle = f"Reach your {goal_mins} min daily goal to start your streak!"
         elif streak == 1:
             streak_value    = "🔥 1 day"
             streak_subtitle = "Streak started — keep it going!"
         else:
             streak_value    = f"🔥 {streak} days"
-            streak_subtitle = f"{streak} consecutive days of 25+ min focus"
+            streak_subtitle = f"{streak} consecutive days of {goal_mins}+ min focus"
         card_streak.content = create_stat_card(
             "FOCUS STREAK",
             streak_value,
             streak_subtitle, "#FFEA00")
 
-        goal_streak = calculate_focus_streak()
-        if goal_streak > 0:
-            streak_badge_text.value = f"{goal_streak}-day streak"
+        if streak > 0:
+            streak_badge_text.value = f"{streak}-day streak"
             streak_badge.visible    = True
         else:
             streak_badge.visible    = False
@@ -265,21 +272,15 @@ def build_dashboard(page: ft.Page):
 
     def _jump_to_day(selected_day):
         nonlocal time_offset
-        today_day = datetime.now().date()
-        delta     = selected_day - today_day
-        if current_interval == "Daily":
-            time_offset = delta.days
-        elif current_interval == "Weekly":
-            time_offset = delta.days // 7
-        else:
-            time_offset = delta.days // 30
+        # The calendar only offers days up to today, so never go forward.
+        time_offset = min(0, offset_for_date(current_interval, selected_day))
         repaint_dashboard_ui()
 
     def trigger_anchor_calendar(e):
         # The dashboard only looks back (step_forward stops at 0), so the
         # calendar ends today.
         today = datetime.now().date()
-        current = today + timedelta(days=time_offset) if current_interval == "Daily" else None
+        current = anchor_date(current_interval, time_offset)
         pick_date(page, _jump_to_day, current=current,
                   last_date=datetime.combine(today, datetime.min.time()))
 
@@ -313,7 +314,7 @@ def build_dashboard(page: ft.Page):
         expense_str = (f"{currency_symbol}{s['this_week_expense']:,.0f}"
                        if s["this_week_expense"] else f"{currency_symbol}0")
         return (
-            f"📊  Weekly wrap  ({s['week_start']} → {s['week_end']})   "
+            f"📊  Weekly wrap, last week  ({s['week_start']} → {s['week_end']})   "
             f"Focus: {focus_str}{top_str}   "
             f"Burns: {expense_str}   "
             f"Completed tasks: {s['completed_tasks']}"
