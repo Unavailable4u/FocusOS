@@ -518,3 +518,113 @@ def test_theme_dropdown_listens_to_on_select(run_ui):
         assert dropdowns and all(d.on_select for d in dropdowns)
 
     run_ui(scenario)
+
+
+# ── Fix 07: theme and colour ─────────────────────────────────────────────────
+
+def _glass_cards(root):
+    return [n for n in _walk(root) if isinstance(n, ft.Container) and n.blur == 15]
+
+
+def test_pomodoro_cards_follow_the_global_glass_theme(run_ui, pomodoro_clock):
+    from modules import glass_theme
+
+    async def scenario(session, page):
+        glass_theme.set_active_glass_theme("Glass Ember", 0.3)
+        view, _ = _open_pomodoro(page)
+
+        # The page's own "Glass Tint" dropdown is gone: one theme control only.
+        assert not [n for n in _walk(view) if isinstance(n, ft.Dropdown)
+                    and n.label == "Customize Glass Tint"]
+
+        cards = _glass_cards(view)
+        assert len(cards) == 2
+        assert {c.bgcolor for c in cards} == {"rgba(40, 15, 10, 0.30)"}
+
+        # ...and they repaint when Settings changes the theme.
+        glass_theme.set_active_glass_theme("Glass Forest", 0.5)
+        assert {c.bgcolor for c in cards} == {"rgba(10, 28, 18, 0.50)"}
+
+    run_ui(scenario)
+
+
+def test_changing_the_glass_theme_in_settings_saves_it_and_repaints(run_ui):
+    import types
+    from modules import glass_theme, settings
+
+    async def scenario(session, page):
+        card = glass_theme.create_glass_card(ft.Text("on screen"), theme_name=None)
+        sidebar = ft.Container()
+        glass_theme.register_themed(sidebar, glass_theme.SIDEBAR)
+        page.add(card, sidebar)
+
+        view = settings.build_settings(page)
+        (dropdown,) = [n for n in _walk(view) if isinstance(n, ft.Dropdown)
+                       and n.label == "Glass theme"]
+        (slider,) = [n for n in _walk(view) if isinstance(n, ft.Slider)]
+
+        dropdown.value = "Glass Amethyst"
+        dropdown.on_select(types.SimpleNamespace(control=dropdown))
+
+        assert dm.get_settings()["glass_theme"] == "Glass Amethyst"
+        assert card.bgcolor == "rgba(30, 20, 45, 0.45)"
+        assert sidebar.bgcolor == "rgba(30, 20, 45, 0.90)"
+
+        # Dragging the slider repaints live but writes the file only on release.
+        slider.value = 0.6
+        slider.on_change(types.SimpleNamespace(control=slider))
+        assert card.bgcolor == "rgba(30, 20, 45, 0.60)"
+        assert "glass_opacity" not in dm.get_settings()
+
+        slider.on_change_end(types.SimpleNamespace(control=slider))
+        assert dm.get_settings()["glass_opacity"] == 0.6
+
+    run_ui(scenario)
+
+
+def test_settings_shows_the_saved_glass_theme_and_survives_a_bad_one(run_ui):
+    from modules import settings
+
+    async def scenario(session, page):
+        dm.save_settings({"glass_theme": "Glass Slate", "glass_opacity": 0.55})
+        view = settings.build_settings(page)
+        (dropdown,) = [n for n in _walk(view) if isinstance(n, ft.Dropdown)
+                       and n.label == "Glass theme"]
+        (slider,) = [n for n in _walk(view) if isinstance(n, ft.Slider)]
+        assert (dropdown.value, slider.value) == ("Glass Slate", 0.55)
+
+        dm.save_settings({"glass_theme": "bogus", "glass_opacity": "x"})
+        view = settings.build_settings(page)
+        (dropdown,) = [n for n in _walk(view) if isinstance(n, ft.Dropdown)
+                       and n.label == "Glass theme"]
+        (slider,) = [n for n in _walk(view) if isinstance(n, ft.Slider)]
+        assert (dropdown.value, slider.value) == ("Glass Cyan", 0.45)
+
+    run_ui(scenario)
+
+
+def test_app_starts_in_the_saved_glass_theme(run_ui, monkeypatch):
+    import main as app
+    from modules import color_palette, glass_theme
+
+    flushes = []
+    monkeypatch.setattr(color_palette, "flush_color_assignments", lambda: flushes.append(1))
+
+    async def scenario(session, page):
+        dm.save_settings({
+            "glass_theme": "Glass Midnight", "glass_opacity": 0.5,
+            "onboarding_complete": True,
+        })
+
+        app.main(page)
+        await asyncio.sleep(0.4)            # startup builds the dashboard
+
+        (rail,) = _find(page.controls, lambda n: isinstance(n, ft.NavigationRail))
+        assert rail.bgcolor == "rgba(8, 8, 24, 0.90)"
+        assert flushes, "colours chosen while building the page are saved"
+
+        # ...and the sidebar follows a later change without a restart.
+        glass_theme.set_active_glass_theme("Glass Forest", 0.5)
+        assert rail.bgcolor == "rgba(10, 28, 18, 0.90)"
+
+    run_ui(scenario)

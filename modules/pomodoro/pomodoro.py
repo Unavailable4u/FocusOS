@@ -18,8 +18,9 @@ if PROJECT_ROOT not in sys.path:
 
 import data_manager as dm
 from modules import shortcuts
-from modules.glass_theme import GLASS_THEMES, create_glass_card
+from modules.glass_theme import create_glass_card
 from modules.color_palette import get_task_color
+from modules.theme import ACCENT, DANGER_STRONG, SURFACE
 from modules.flet_compat import close_dialog, show_dialog, show_snackbar
 from .clock_face import generate_precision_radial_clock
 from .controller import find_task_id, get_controller
@@ -30,7 +31,6 @@ log = logging.getLogger("focusos")
 # Page preferences kept across tab switches (the timer lives in the controller).
 _view_state: dict = {
     "active_view": "Bars",
-    "active_theme": "Glass Cyan",
     "sound_enabled": False,
     "sound_src": "None",
     "custom_sound_path": None,
@@ -51,13 +51,12 @@ _ambient: dict = {"audio": None}
 
 
 def _get_task_color(task_name, data=None):
-    try:
-        if data is None:
-            data = dm.load_data()
-        db_tasks = [t["title"] for t in data.get("tasks", [])]
-    except Exception:
-        db_tasks = []
-    return get_task_color(task_name, all_known_tasks=db_tasks)
+    """
+    The task's colour: the same on every page and every launch (see
+    modules.color_palette).  ``data`` is accepted so callers that already hold
+    the loaded data can keep passing it; the colour no longer depends on it.
+    """
+    return get_task_color(task_name)
 
 
 def _push(control) -> None:
@@ -184,7 +183,7 @@ def build_pomodoro(page: ft.Page):
             start_label = "Resume" if timer.in_sprint and not running else "Start Focus"
         else:
             long_break = timer.mode == LONG_BREAK
-            accent = text_color = "#D500F9" if long_break else "#FF1744"
+            accent = text_color = "#D500F9" if long_break else DANGER_STRONG
             untouched = timer.elapsed == 0
             if running:
                 status = f"Status: Auto {timer.mode}! {'☕' if long_break else '⚡'}"
@@ -241,21 +240,6 @@ def build_pomodoro(page: ft.Page):
             if isinstance(hour_data, dict):
                 total += sum(hour_data.values())
         return total
-
-    def change_page_atmosphere(e):
-        state["active_theme"] = theme_dropdown.value
-        colors = GLASS_THEMES[state["active_theme"]]
-
-        glass_border = ft.Border(
-            top=ft.BorderSide(1, colors["border"]), bottom=ft.BorderSide(1, colors["border"]),
-            left=ft.BorderSide(1, colors["border"]), right=ft.BorderSide(1, colors["border"])
-        )
-        left_timer_card.bgcolor = colors["card_bg"]
-        left_timer_card.border = glass_border
-        right_chart_card.bgcolor = colors["card_bg"]
-        right_chart_card.border = glass_border
-        left_timer_card.update()
-        right_chart_card.update()
 
     def toggle_chart_view(e):
         state["active_view"] = "Bars" if view_toggle.selected_index == 0 else "Clock"
@@ -403,12 +387,12 @@ def build_pomodoro(page: ft.Page):
     )
     # ────────────────────────────────────────────────────────────────────────
 
-    progress_bar = ft.ProgressBar(value=0.0, color="#00FFFF", bgcolor="rgba(255,255,255,0.1)", width=320, height=6)
+    progress_bar = ft.ProgressBar(value=0.0, color=ACCENT, bgcolor="rgba(255,255,255,0.1)", width=320, height=6)
 
     def duration_field(label, key, tooltip, width=68):
         return shortcuts.track_focus(ft.TextField(
             label=label, value=timer.durations.as_minutes()[key], tooltip=tooltip,
-            label_style=ft.TextStyle(color="#00FFFF"), border_color="rgba(255,255,255,0.2)",
+            label_style=ft.TextStyle(color=ACCENT), border_color="rgba(255,255,255,0.2)",
             width=width, height=40, text_size=13,
             on_change=apply_config_changes, on_blur=tidy_config_fields,
         ))
@@ -422,15 +406,15 @@ def build_pomodoro(page: ft.Page):
                                    "A long break follows every Nth sprint", width=84),
     }
 
-    start_btn = ft.FilledButton("Start Focus", icon=ft.Icons.PLAY_ARROW_ROUNDED, style=ft.ButtonStyle(bgcolor="rgba(255,255,255,0.15)", color="#00FFFF"), on_click=start_timer)
-    stop_btn = ft.FilledButton("Pause", icon=ft.Icons.PAUSE_ROUNDED, style=ft.ButtonStyle(bgcolor="rgba(255,255,255,0.15)", color="#FF1744"), disabled=True, on_click=stop_timer)
+    start_btn = ft.FilledButton("Start Focus", icon=ft.Icons.PLAY_ARROW_ROUNDED, style=ft.ButtonStyle(bgcolor="rgba(255,255,255,0.15)", color=ACCENT), on_click=start_timer)
+    stop_btn = ft.FilledButton("Pause", icon=ft.Icons.PAUSE_ROUNDED, style=ft.ButtonStyle(bgcolor="rgba(255,255,255,0.15)", color=DANGER_STRONG), disabled=True, on_click=stop_timer)
     reset_btn = ft.IconButton(icon=ft.Icons.REPLAY_ROUNDED, icon_color="#FFFFFF", icon_size=24, tooltip="Reset Session Pool", on_click=reset_timer)
-    skip_break_btn = ft.FilledButton("Skip Break (Resume Work)", icon=ft.Icons.SKIP_NEXT_ROUNDED, style=ft.ButtonStyle(bgcolor="#00FFFF", color="#11151D"), visible=False, on_click=skip_break_clicked)
+    skip_break_btn = ft.FilledButton("Skip Break (Resume Work)", icon=ft.Icons.SKIP_NEXT_ROUNDED, style=ft.ButtonStyle(bgcolor=ACCENT, color=SURFACE), visible=False, on_click=skip_break_clicked)
 
     db_tasks = data_now.get("tasks", [])
     task_options = [ft.dropdown.Option(DEFAULT_TASK)] + [ft.dropdown.Option(t["title"]) for t in db_tasks if not t["completed"]]
 
-    task_dropdown = ft.Dropdown(label="Link Focus Session to Objective", label_style=ft.TextStyle(color="#00FFFF"), value=DEFAULT_TASK, options=task_options, border_color="rgba(255,255,255,0.2)", width=340, on_select=on_task_changed)
+    task_dropdown = ft.Dropdown(label="Link Focus Session to Objective", label_style=ft.TextStyle(color=ACCENT), value=DEFAULT_TASK, options=task_options, border_color="rgba(255,255,255,0.2)", width=340, on_select=on_task_changed)
 
     # A task finished or deleted since it was picked is dropped, unless a sprint
     # on it is still in progress.
@@ -438,12 +422,10 @@ def build_pomodoro(page: ft.Page):
     if not timer.in_sprint and timer.task not in valid_task_keys:
         timer.set_task(DEFAULT_TASK)
 
-    theme_dropdown = ft.Dropdown(label="Customize Glass Tint", label_style=ft.TextStyle(color="#00FFFF"), value=state["active_theme"], options=[ft.dropdown.Option(t) for t in GLASS_THEMES.keys()], border_color="rgba(255,255,255,0.2)", width=340, on_select=change_page_atmosphere)
-
     # ── Ambient sound controls ───────────────────────────────────────────────
     sound_toggle = ft.Switch(
         value=state["sound_enabled"],
-        active_color="#00FFFF",
+        active_color=ACCENT,
         inactive_thumb_color="rgba(255,255,255,0.4)",
         inactive_track_color="rgba(255,255,255,0.12)",
         on_change=on_sound_toggle,
@@ -452,7 +434,7 @@ def build_pomodoro(page: ft.Page):
 
     sound_dropdown = ft.Dropdown(
         label="Ambient Sound",
-        label_style=ft.TextStyle(color="#00FFFF"),
+        label_style=ft.TextStyle(color=ACCENT),
         value=state["sound_src"],
         options=[ft.dropdown.Option(k) for k in AMBIENT_SOUNDS.keys()],
         border_color="rgba(255,255,255,0.2)",
@@ -488,16 +470,16 @@ def build_pomodoro(page: ft.Page):
     def _open_custom_sound_dialog(e):
         path_field = shortcuts.track_focus(ft.TextField(
             label="Full path to audio file (.mp3 / .wav / .ogg / .m4a)",
-            label_style=ft.TextStyle(color="#00FFFF"),
+            label_style=ft.TextStyle(color=ACCENT),
             border_color="rgba(255,255,255,0.3)",
-            focused_border_color="#00FFFF",
+            focused_border_color=ACCENT,
             width=420,
             text_size=12,
             color="#FFFFFF",
             hint_text="e.g. C:\\Users\\You\\Music\\focus.mp3",
             hint_style=ft.TextStyle(color="rgba(255,255,255,0.35)"),
         ))
-        error_text = ft.Text("", color="#FF1744", size=11)
+        error_text = ft.Text("", color=DANGER_STRONG, size=11)
 
         def _on_confirm(_):
             p = path_field.value or ""
@@ -524,7 +506,7 @@ def build_pomodoro(page: ft.Page):
             bgcolor="#1A2035",
             shape=ft.RoundedRectangleBorder(radius=14),
             title=ft.Row([
-                ft.Icon(ft.Icons.AUDIO_FILE_ROUNDED, color="#00FFFF", size=22),
+                ft.Icon(ft.Icons.AUDIO_FILE_ROUNDED, color=ACCENT, size=22),
                 ft.Text("Add Custom Sound", size=15, weight=ft.FontWeight.BOLD, color="#FFFFFF"),
             ], spacing=8),
             content=ft.Column([
@@ -543,7 +525,7 @@ def build_pomodoro(page: ft.Page):
                 ),
                 ft.FilledButton("Add Sound",
                     icon=ft.Icons.ADD_ROUNDED,
-                    style=ft.ButtonStyle(bgcolor="#00FFFF", color="#11151D"),
+                    style=ft.ButtonStyle(bgcolor=ACCENT, color=SURFACE),
                     on_click=_on_confirm,
                 ),
             ],
@@ -555,7 +537,7 @@ def build_pomodoro(page: ft.Page):
     sound_row = ft.Container(
         content=ft.Row(
             [
-                ft.Icon(ft.Icons.MUSIC_NOTE_ROUNDED, color="#00FFFF", size=18),
+                ft.Icon(ft.Icons.MUSIC_NOTE_ROUNDED, color=ACCENT, size=18),
                 ft.Text("Ambient", size=12, color="#FFFFFF", weight=ft.FontWeight.W_500),
                 sound_toggle,
                 sound_dropdown,
@@ -591,11 +573,11 @@ def build_pomodoro(page: ft.Page):
             ft.Text("Precision Clock View", size=13, weight=ft.FontWeight.W_600, width=140, text_align=ft.TextAlign.CENTER)
         ],
         selected_index=(0 if state["active_view"] == "Bars" else 1),
-        selected_color="#00FFFF", unselected_color="#1E2631", border_color="rgba(255,255,255,0.15)",
+        selected_color=ACCENT, unselected_color="#1E2631", border_color="rgba(255,255,255,0.15)",
         on_change=toggle_chart_view
     )
 
-    total_time_badge = ft.Text(f"{int(calculate_total_daily_focus(data_now))}m", size=26, weight=ft.FontWeight.BOLD, color="#00FFFF")
+    total_time_badge = ft.Text(f"{int(calculate_total_daily_focus(data_now))}m", size=26, weight=ft.FontWeight.BOLD, color=ACCENT)
     chart_title_label = ft.Text(
         "Chronological Linear Distribution (Hours vs Mins)" if state["active_view"] == "Bars" else "24-Hour Minute-Precision Contextual Task Clock",
         size=12, color="#FFFFFF", weight=ft.FontWeight.W_600
@@ -628,7 +610,7 @@ def build_pomodoro(page: ft.Page):
             ft.Row([start_btn, stop_btn, reset_btn], alignment=ft.MainAxisAlignment.CENTER, spacing=8),
             ft.Container(content=skip_break_btn, padding=5)
         ], alignment=ft.MainAxisAlignment.CENTER, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
-        theme_name=state["active_theme"], width=380, height=350
+        theme_name=None, width=380, height=350
     )
 
     right_chart_card = create_glass_card(
@@ -639,7 +621,7 @@ def build_pomodoro(page: ft.Page):
             ft.Divider(height=15, color="rgba(255,255,255,0.08)"),
             legend_viewport_frame
         ]),
-        theme_name=state["active_theme"], expand=True
+        theme_name=None, expand=True
     )
 
     # Restore ambient audio if it was active before a tab switch.
@@ -665,7 +647,7 @@ def build_pomodoro(page: ft.Page):
 
     main_page_layout = ft.Row([
         ft.Column([
-            ft.Text("Timer Configuration Engine", size=16, weight=ft.FontWeight.W_600, color="#00FFFF"),
+            ft.Text("Timer Configuration Engine", size=16, weight=ft.FontWeight.W_600, color=ACCENT),
             task_dropdown,
             sound_row,
             ft.Container(
@@ -677,7 +659,7 @@ def build_pomodoro(page: ft.Page):
         ft.VerticalDivider(width=30, color="rgba(255,255,255,0.1)"),
         ft.Column([
             ft.Row([
-                ft.Text("Performance Analytics", size=18, weight=ft.FontWeight.W_600, color="#00FFFF"),
+                ft.Text("Performance Analytics", size=18, weight=ft.FontWeight.W_600, color=ACCENT),
                 view_toggle
             ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
             ft.Container(

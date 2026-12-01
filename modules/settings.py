@@ -9,7 +9,17 @@ from .color_palette import (
 )
 from .file_dialogs import pick_save_path, pick_open_file, pick_image
 from .flet_compat import close_dialog, show_dialog, show_snackbar
-from .glass_theme import GLASS_THEMES, DEFAULT_OPACITY
+from .glass_theme import (
+    GLASS_THEMES,
+    OPACITY_MAX,
+    OPACITY_MIN,
+    apply_saved_theme,
+    clean_opacity,
+    clean_theme_name,
+    glass_colors,
+    set_active_glass_theme,
+)
+from .theme import ACCENT, DANGER, SURFACE, border_all
 from .pomodoro.controller import forget_logged_focus
 
 
@@ -168,7 +178,7 @@ def _build_color_overrides_section(page: ft.Page) -> ft.Container:
             ],
             spacing=6,
         ),
-        bgcolor="#11151D",
+        bgcolor=SURFACE,
         border_radius=12,
         padding=20,
     )
@@ -178,26 +188,20 @@ def _build_color_overrides_section(page: ft.Page) -> ft.Container:
 
 def _build_glass_theme_section(page: ft.Page) -> ft.Container:
     settings        = dm.get_settings()
-    current_theme   = settings.get("glass_theme",   list(GLASS_THEMES.keys())[0])
-    current_opacity = float(settings.get("glass_opacity", DEFAULT_OPACITY))
+    current_theme   = clean_theme_name(settings.get("glass_theme"))
+    current_opacity = clean_opacity(settings.get("glass_opacity"))
+    _state = {"theme": current_theme, "opacity": current_opacity}
 
-    def _preview_bgcolor(theme_name: str, opacity: float) -> str:
-        from .glass_theme import _set_alpha
-        base = GLASS_THEMES.get(theme_name, GLASS_THEMES[current_theme])["card_bg"]
-        return _set_alpha(base, opacity)
+    def _swatch() -> dict:
+        return glass_colors(_state["theme"], _state["opacity"])
 
     preview_box = ft.Container(
         width=120,
         height=40,
         border_radius=8,
-        bgcolor=_preview_bgcolor(current_theme, current_opacity),
+        bgcolor=_swatch()["card_bg"],
         blur=8,
-        border=ft.Border(
-            ft.BorderSide(1, GLASS_THEMES.get(current_theme, {}).get("border", "rgba(255,255,255,0.2)")),
-            ft.BorderSide(1, GLASS_THEMES.get(current_theme, {}).get("border", "rgba(255,255,255,0.2)")),
-            ft.BorderSide(1, GLASS_THEMES.get(current_theme, {}).get("border", "rgba(255,255,255,0.2)")),
-            ft.BorderSide(1, GLASS_THEMES.get(current_theme, {}).get("border", "rgba(255,255,255,0.2)")),
-        ),
+        border=border_all(_swatch()["border"]),
         tooltip="Live preview",
     )
 
@@ -207,31 +211,22 @@ def _build_glass_theme_section(page: ft.Page) -> ft.Container:
         color="grey400",
     )
 
-    _state = {"theme": current_theme, "opacity": current_opacity}
-
     def _refresh_preview():
-        preview_box.bgcolor = _preview_bgcolor(_state["theme"], _state["opacity"])
-        _b = GLASS_THEMES.get(_state["theme"], {}).get("border", "rgba(255,255,255,0.2)")
-        preview_box.border  = ft.Border(
-            ft.BorderSide(1, _b), ft.BorderSide(1, _b),
-            ft.BorderSide(1, _b), ft.BorderSide(1, _b),
-        )
+        colors = _swatch()
+        preview_box.bgcolor = colors["card_bg"]
+        preview_box.border  = border_all(colors["border"])
         opacity_label.value = f"Opacity: {_state['opacity']:.0%}"
         try:
             preview_box.update()
             opacity_label.update()
-        except Exception:
-            pass
+        except RuntimeError:
+            pass    # section not on screen yet
 
     def on_theme_change(e):
-        _state["theme"] = e.control.value
+        _state["theme"] = clean_theme_name(e.control.value)
         dm.save_settings({"glass_theme": _state["theme"]})
-        # Live-apply: push the new theme into the running glass-theme system
-        try:
-            from modules.glass_theme import set_active_glass_theme
-            set_active_glass_theme(_state["theme"], _state["opacity"])
-        except Exception:
-            pass
+        # Repaints the sidebar and any glass card that is on screen.
+        set_active_glass_theme(_state["theme"], _state["opacity"])
         _refresh_preview()
 
     theme_dropdown = ft.Dropdown(
@@ -243,25 +238,25 @@ def _build_glass_theme_section(page: ft.Page) -> ft.Container:
     theme_dropdown.on_select = on_theme_change
 
     def on_opacity_change(e):
-        _state["opacity"] = round(float(e.control.value), 2)
-        dm.save_settings({"glass_opacity": _state["opacity"]})
-        # Live-apply opacity change
-        try:
-            from modules.glass_theme import set_active_glass_theme
-            set_active_glass_theme(_state["theme"], _state["opacity"])
-        except Exception:
-            pass
+        # Fires all through a drag: show the result live, but leave the data
+        # file alone until the slider is let go.
+        _state["opacity"] = round(clean_opacity(e.control.value), 2)
+        set_active_glass_theme(_state["theme"], _state["opacity"])
         _refresh_preview()
 
+    def on_opacity_commit(e):
+        dm.save_settings({"glass_opacity": _state["opacity"]})
+
     opacity_slider = ft.Slider(
-        min=0.2,
-        max=0.7,
+        min=OPACITY_MIN,
+        max=OPACITY_MAX,
         divisions=10,
         value=current_opacity,
         label="{value}",
         expand=True,
     )
     opacity_slider.on_change = on_opacity_change
+    opacity_slider.on_change_end = on_opacity_commit
 
     return ft.Container(
         content=ft.Column(
@@ -290,7 +285,7 @@ def _build_glass_theme_section(page: ft.Page) -> ft.Container:
             ],
             spacing=10,
         ),
-        bgcolor="#11151D",
+        bgcolor=SURFACE,
         border_radius=12,
         padding=20,
     )
@@ -530,7 +525,7 @@ def _build_wallpaper_section(page: ft.Page) -> ft.Container:
             ],
             spacing=10,
         ),
-        bgcolor="#11151D",
+        bgcolor=SURFACE,
         border_radius=12,
         padding=20,
     )
@@ -570,6 +565,7 @@ def _build_backup_restore_section(page: ft.Page) -> ft.Container:
     def _do_restore(src_path: str) -> None:
         ok, reason = dm.restore_data(src_path)
         if ok:
+            apply_saved_theme()     # the backup may carry another glass theme
             _set_status("Data restored successfully. Restart the app to see changes.", ok=True)
         else:
             _set_status(f"Restore failed: {reason}", ok=False)
@@ -665,7 +661,7 @@ def _build_backup_restore_section(page: ft.Page) -> ft.Container:
             ],
             spacing=10,
         ),
-        bgcolor="#11151D",
+        bgcolor=SURFACE,
         border_radius=12,
         padding=20,
     )
@@ -717,7 +713,7 @@ def build_settings(page: ft.Page):
             ],
             spacing=8,
         ),
-        bgcolor="#11151D",
+        bgcolor=SURFACE,
         border_radius=12,
         padding=20,
     )
@@ -757,7 +753,7 @@ def build_settings(page: ft.Page):
             ],
             spacing=8,
         ),
-        bgcolor="#11151D",
+        bgcolor=SURFACE,
         border_radius=12,
         padding=20,
     )
@@ -766,13 +762,13 @@ def build_settings(page: ft.Page):
     notif_settings = dm.get_settings()
     notif_desktop_switch = ft.Switch(
         value=notif_settings.get("notify_desktop", True),
-        active_color="#00FFFF",
+        active_color=ACCENT,
         inactive_thumb_color="rgba(255,255,255,0.4)",
         on_change=lambda e: dm.save_settings({"notify_desktop": e.control.value}),
     )
     notif_sound_switch = ft.Switch(
         value=notif_settings.get("notify_sound", True),
-        active_color="#00FFFF",
+        active_color=ACCENT,
         inactive_thumb_color="rgba(255,255,255,0.4)",
         on_change=lambda e: dm.save_settings({"notify_sound": e.control.value}),
     )
@@ -790,21 +786,21 @@ def build_settings(page: ft.Page):
                 notif_sound_switch,
             ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
         ], spacing=10),
-        bgcolor="#11151D", border_radius=12, padding=20,
+        bgcolor=SURFACE, border_radius=12, padding=20,
     )
 
     # ── Appearance ─────────────────────────────────────────────────────────────
     appearance_settings = dm.get_settings()
     compact_switch = ft.Switch(
         value=appearance_settings.get("compact_task_view", False),
-        active_color="#00FFFF",
+        active_color=ACCENT,
         inactive_thumb_color="rgba(255,255,255,0.4)",
         on_change=lambda e: dm.save_settings({"compact_task_view": e.control.value}),
         tooltip="Shows tasks in a denser single-line format",
     )
     show_quotes_switch = ft.Switch(
         value=appearance_settings.get("show_dashboard_quote", True),
-        active_color="#00FFFF",
+        active_color=ACCENT,
         inactive_thumb_color="rgba(255,255,255,0.4)",
         on_change=lambda e: dm.save_settings({"show_dashboard_quote": e.control.value}),
     )
@@ -822,7 +818,7 @@ def build_settings(page: ft.Page):
                 show_quotes_switch,
             ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
         ], spacing=10),
-        bgcolor="#11151D", border_radius=12, padding=20,
+        bgcolor=SURFACE, border_radius=12, padding=20,
     )
 
     # ── Pomodoro defaults ─────────────────────────────────────────────────────
@@ -907,7 +903,7 @@ def build_settings(page: ft.Page):
             ],
             spacing=8,
         ),
-        bgcolor="#11151D",
+        bgcolor=SURFACE,
         border_radius=12,
         padding=20,
     )
@@ -959,7 +955,7 @@ def build_settings(page: ft.Page):
                     "Clear all focus logs",
                     icon=ft.Icons.DELETE_SWEEP_ROUNDED,
                     style=ft.ButtonStyle(
-                        color="#FF4B4B",
+                        color=DANGER,
                         side=ft.BorderSide(1, "#40FF4B4B"),
                         shape=ft.RoundedRectangleBorder(radius=8),
                     ),
@@ -967,7 +963,7 @@ def build_settings(page: ft.Page):
                 ),
             ]),
         ], spacing=10),
-        bgcolor="#11151D", border_radius=12, padding=20,
+        bgcolor=SURFACE, border_radius=12, padding=20,
     )
 
     color_overrides_section = _build_color_overrides_section(page)
@@ -1002,7 +998,7 @@ def build_settings(page: ft.Page):
             spacing=8,
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
         ),
-        bgcolor="#11151D",
+        bgcolor=SURFACE,
         border_radius=12,
         padding=30,
         alignment=ft.Alignment(0, 0),

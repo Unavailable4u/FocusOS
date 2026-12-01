@@ -19,3 +19,23 @@ def _never_touch_real_data(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(dm, "_PROJECT_DIR", str(safe))
     monkeypatch.setattr(dm, "DATA_FILE", str(safe / "data.json"))
     monkeypatch.chdir(safe)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_glass_theme():
+    """Theme and colour choices are module state: start and finish every test clean."""
+    from modules import color_palette
+    try:
+        from modules import glass_theme
+    except ImportError:          # flet is not installed; nothing to reset
+        glass_theme = None
+
+    def _reset():
+        color_palette._pending.clear()
+        if glass_theme is not None:
+            glass_theme.reset_active_theme()
+            glass_theme._themed.clear()
+
+    _reset()
+    yield
+    _reset()

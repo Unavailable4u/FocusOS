@@ -977,11 +977,15 @@ def get_settings() -> dict:
         profile_name            : str   – display name shown in the UI
         currency_symbol         : str   – e.g. "৳", "$", "€"
         accent_color            : str   – hex string, e.g. "#00FFFF"
-        glass_theme             : bool  – whether the glass/blur theme is active
-        bg_image_path           : str   – absolute path to a background image, or ""
+        glass_theme             : str   – name of the glass theme (modules.glass_theme)
+        glass_opacity           : float – glass card opacity, 0.2 to 0.7
+        background_image_path   : str   – absolute path to a background image, or ""
         color_overrides         : dict  – {token: hex} for per-token colour overrides
         task_color_overrides    : dict  – {task_title: hex} user-chosen task colors
         category_color_overrides: dict  – {category_name: hex} user-chosen cat colors
+        overflow_colors         : dict  – {lowercase name: hex} colour given to a task
+                                          or category the first time it is shown
+                                          (modules.color_palette); do not edit by hand
     """
     return load_data().get("settings", {})
 

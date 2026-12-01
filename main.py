@@ -10,6 +10,7 @@ if ROOT_DIR not in sys.path:
 
 from modules.pomodoro.pomodoro import build_pomodoro
 from modules.pomodoro import controller as pomodoro_controller
+from modules import color_palette
 from modules import shortcuts
 from modules.flet_compat import show_snackbar
 from modules.tasks import build_tasks
@@ -19,12 +20,14 @@ from modules.dashboard import build_dashboard
 from modules.journal import build_journal, flush_unsaved as flush_journal
 from modules.settings import build_settings
 from modules.glass_theme import (
+    SIDEBAR,
+    apply_saved_theme,
+    register_themed,
     register_wallpaper_container,
+    sidebar_background,
     update_background_wallpaper,
-    get_active_glass_theme,
-    _parse_rgba,
-    _set_alpha,
 )
+from modules.theme import ACCENT, BORDER, DANGER
 
 import data_manager as dm
 from modules.onboarding import show_onboarding_if_needed
@@ -43,6 +46,10 @@ def main(page: ft.Page):
         traceback.print_exc()
         return
 
+    # Use the glass theme the user saved last time.  Without this the app
+    # always opened in the default theme until they visited Settings.
+    apply_saved_theme()
+
     page.title            = "FocusOS - Advanced Productivity Dashboard"
     page.theme_mode       = ft.ThemeMode.DARK
     page.window.width     = 1280
@@ -52,14 +59,7 @@ def main(page: ft.Page):
     content_area = ft.Container(expand=True, padding=15)
 
     # ── Glass sidebar colour ──────────────────────────────────────────────────
-    _SIDEBAR_FALLBACK = "rgba(17,21,29,0.90)"
-    try:
-        _glass      = get_active_glass_theme()
-        _card_bg    = (_glass.get("card_bg", _SIDEBAR_FALLBACK)
-                       if isinstance(_glass, dict) else _SIDEBAR_FALLBACK)
-        _sidebar_bg = _set_alpha(_card_bg, 0.90)
-    except Exception:
-        _sidebar_bg = _SIDEBAR_FALLBACK
+    _sidebar_bg = sidebar_background()
 
     # ── Pomodoro toggle ref ───────────────────────────────────────────────────
     _pomodoro_toggle = {"fn": None}
@@ -78,6 +78,7 @@ def main(page: ft.Page):
                 # Now that widgets are mounted, trigger the first paint.
                 if hasattr(layout, "refresh"):
                     layout.refresh()
+                color_palette.flush_color_assignments()
                 # Return early — content_area is already updated above.
                 return
 
@@ -99,16 +100,17 @@ def main(page: ft.Page):
                     print(">>> EXCEPTION in settings build:")
                     print(err)
                     content_area.content = ft.Text(
-                        err, color="#FF4B4B", size=11, selectable=True
+                        err, color=DANGER, size=11, selectable=True
                     )
 
             content_area.update()
+            color_palette.flush_color_assignments()
 
         except Exception as exc:
             # Surface any build error as a visible message instead of silent fail
             content_area.content = ft.Text(
                 f"Error loading page {index}:\n{exc}",
-                color="#FF4B4B", size=13,
+                color=DANGER, size=13,
             )
             content_area.update()
 
@@ -187,7 +189,7 @@ def main(page: ft.Page):
         pin_btn.icon       = (ft.Icons.PUSH_PIN_ROUNDED
                               if _pinned["value"]
                               else ft.Icons.PUSH_PIN_OUTLINED)
-        pin_btn.icon_color = "#00FFFF" if _pinned["value"] else "grey600"
+        pin_btn.icon_color = ACCENT if _pinned["value"] else "grey600"
         pin_btn.tooltip    = ("Unpin window" if _pinned["value"]
                               else "Pin window on top")
         page.update()
@@ -207,7 +209,7 @@ def main(page: ft.Page):
     )
 
     # ── Global search ─────────────────────────────────────────────────────────
-    global_search_feedback = ft.Text("", size=10, color="#FF4B4B", visible=False)
+    global_search_feedback = ft.Text("", size=10, color=DANGER, visible=False)
 
     def global_search_submit(e):
         query = (global_search_field.value or "").strip()
@@ -252,7 +254,7 @@ def main(page: ft.Page):
     global_search_field = ft.TextField(
         hint_text="",
         hint_style=ft.TextStyle(color="rgba(255,255,255,0.25)", size=10),
-        border_color="#243142",
+        border_color=BORDER,
         prefix_icon=ft.Icons.TRAVEL_EXPLORE_ROUNDED,
         text_size=11,
         content_padding=ft.Padding(8, 4, 8, 4),
@@ -312,6 +314,10 @@ def main(page: ft.Page):
         width=100,
     )
 
+    # The sidebar follows the glass theme live (see Settings → Glass theme).
+    register_themed(sidebar_rail, SIDEBAR)
+    register_themed(sidebar_column, SIDEBAR)
+
     main_layout_frame = ft.Container(
         content=ft.Row(
             [
@@ -340,7 +346,7 @@ def main(page: ft.Page):
     mini_timer_text = ft.Text(
         "",
         size=13,
-        color="#00FFFF",
+        color=ACCENT,
         weight=ft.FontWeight.W_600,
         font_family="Courier New",
     )
