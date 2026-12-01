@@ -11,15 +11,35 @@ Public API
 _render_code_edit(block, page, st, mark_dirty, rebuild) -> ft.Control
 """
 from __future__ import annotations
+import logging
 import os
-import tempfile
+from dataclasses import dataclass
+from typing import Callable
 
 import flet as ft
 
 from .constants import BORDER, BG_CARD2, TEXT_DIM, CODE_LANGUAGES
-from .code_runner import _run_code, is_runnable, get_python_path, get_custom_runners
+from .code_runner import CodeRun, RunResult, is_runnable
 from .utils import _get_settings_label, _open_python_path_dialog
 from .code_output_store import save_output, load_saved_output
+
+log = logging.getLogger("focusos.journal")
+
+_RUN_COLORS = ("#1B5E20", "#69F0AE")      # idle:    Run  (background, text)
+_STOP_COLORS = ("#7F1D1D", "#FFB4AB")     # running: Stop (background, text)
+
+
+@dataclass
+class _Live:
+    """A run in flight.  ``on_finish`` always points at the editor on screen."""
+    run: CodeRun
+    on_finish: Callable[[str], None]
+
+
+# block id -> its run.  Module level so that rebuilding the editor (collapse,
+# move, add a block...) while code is running re-attaches to the same run
+# instead of offering a second ▶ Run.
+_running: dict[str, _Live] = {}
 
 
 def _render_code_edit(
@@ -88,7 +108,7 @@ def _render_code_edit(
 
     def _build_output_widget() -> ft.Container:
         if not run_state["ran"]:
-            return ft.Container(key=f"out_{bid}")
+            return ft.Container()
         items: list[ft.Control] = [
             ft.Text("Output:", size=10, color=TEXT_DIM),
             ft.Text(
@@ -104,7 +124,6 @@ def _render_code_edit(
                 height=300,
             ))
         return ft.Container(
-            key=f"out_{bid}",
             content=ft.Column(items, spacing=6),
             bgcolor="#0a1a0a", border_radius=6, padding=10,
             border=ft.Border(
@@ -117,16 +136,29 @@ def _render_code_edit(
 
     output_col = ft.Column([_build_output_widget()], spacing=0)
 
-    def _run_clicked(e):
-        plot_path = tempfile.mktemp(suffix=".png")
-        out, has_plot = _run_code(
-            block.get("content", ""),
-            meta.get("language", "python"),
-            plot_path,
-        )
-        save_output(bid, out, plot_path if has_plot else None)
+    live_now = _running.get(bid)
+
+    spinner = ft.ProgressRing(
+        width=14, height=14, stroke_width=2, color=_RUN_COLORS[1],
+        visible=live_now is not None,
+    )
+
+    def _set_running_ui(running: bool) -> None:
+        bg, fg = _STOP_COLORS if running else _RUN_COLORS
+        run_btn.content = "■ Stop" if running else "▶ Run"
+        run_btn.bgcolor, run_btn.color = bg, fg
+        run_btn.disabled = False
+        spinner.visible = running
+        for control in (run_btn, spinner):
+            try:
+                control.update()
+            except Exception:      # not on screen: the editor was rebuilt
+                pass
+
+    def _show_result(fallback_text: str) -> None:
+        """Show what the last run saved.  Called on the UI loop when a run ends."""
         _saved = load_saved_output(bid)
-        run_state["output"]    = _saved["output"] if _saved else out
+        run_state["output"]    = _saved["output"] if _saved else fallback_text
         run_state["has_plot"]  = _saved["has_plot"] if _saved else False
         run_state["plot_path"] = _saved["plot_path"] if _saved else ""
         run_state["ran"]       = True
@@ -135,10 +167,48 @@ def _render_code_edit(
             output_col.update()
         except Exception:
             pass
+        _set_running_ui(False)
+
+    async def _drive(live: _Live) -> None:
+        """Run on the page's loop; the process itself runs on a worker thread."""
+        try:
+            result = await live.run.execute()
+        except Exception as ex:  # noqa: BLE001 - always end in a visible state
+            log.exception("Code block run failed")
+            result = RunResult(f"Error: {ex}", "error")
+        try:
+            save_output(bid, result.output, result.plot_path if result.has_plot else None)
+        finally:
+            result.cleanup()
+            if _running.get(bid) is live:
+                del _running[bid]
+        try:
+            live.on_finish(result.output)
+        except Exception:
+            log.debug("Could not show the run result", exc_info=True)
+
+    def _run_clicked(e):
+        live = _running.get(bid)
+        if live is not None:                       # second click = Stop
+            run_btn.disabled = True                # until the process is gone
+            try:
+                run_btn.update()
+            except Exception:
+                pass
+            live.run.stop()
+            return
+        live = _Live(
+            CodeRun(block.get("content", ""), meta.get("language", "python")),
+            _show_result,
+        )
+        _running[bid] = live
+        _set_running_ui(True)
+        page.run_task(_drive, live)
 
     run_btn = ft.ElevatedButton(
-        "▶ Run",
-        bgcolor="#1B5E20", color="#69F0AE",
+        "■ Stop" if live_now else "▶ Run",
+        bgcolor=(_STOP_COLORS if live_now else _RUN_COLORS)[0],
+        color=(_STOP_COLORS if live_now else _RUN_COLORS)[1],
         style=ft.ButtonStyle(
             shape=ft.RoundedRectangleBorder(radius=6),
             padding=ft.Padding(10, 4, 10, 4),
@@ -146,6 +216,8 @@ def _render_code_edit(
         on_click=_run_clicked,
         visible=is_runnable(lang),
     )
+    if live_now is not None:
+        live_now.on_finish = _show_result          # the finished run reports here
 
     # ── Settings button ───────────────────────────────────────────────────────
 
@@ -186,7 +258,7 @@ def _render_code_edit(
 
     return ft.Column([
         ft.Row(
-            [lang_dd, run_btn, ft.Container(expand=True), settings_btn],
+            [lang_dd, run_btn, spinner, ft.Container(expand=True), settings_btn],
             spacing=8,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ),

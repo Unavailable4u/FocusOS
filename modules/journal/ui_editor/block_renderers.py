@@ -160,7 +160,9 @@ def _render_block_edit(
         editor = _render_code_edit(block, page, st,
                                    mark_dirty=mark_dirty, rebuild=rebuild)
     elif btype == "attachment":
-        editor = _render_attachment_edit(block, st, mark_dirty=mark_dirty,
+        # C8: this used to pass ``st`` as well, so mark_dirty arrived twice
+        # (TypeError) and no entry containing an attachment could be edited.
+        editor = _render_attachment_edit(block, mark_dirty=mark_dirty,
                                          open_picker=open_picker)
     else:
         editor = ft.Text(f"[Unknown block type: {btype}]", color="#FF4B4B", size=11)

@@ -16,9 +16,9 @@ Responsibilities kept here (everything else delegated to sibling modules)
 * Navigation bar construction.
 """
 from __future__ import annotations
+import asyncio
+import logging
 import os
-import platform
-import subprocess
 from typing import Callable
 
 import flet as ft
@@ -28,12 +28,18 @@ from ..data import (
     add_block_to_entry,
     mood_word, mood_emoji,
 )
+from .. import autosave
+from ..attachments import copy_into_journal, prune_unreferenced
 from ...file_dialogs import pick_open_file, pick_save_path
 from ...flet_compat import scroll_to_key, show_snackbar
 from .constants import ACCENT, BG_CARD2, BORDER, TEXT_DIM, _detect_file_type
 from .header import _build_header
 from .toolbar import _build_format_toolbar, _build_outline_panel
 from .block_renderers import _render_block_view, _render_block_edit
+
+log = logging.getLogger("focusos.journal")
+
+_BIG_FILE_BYTES = 20 * 1024 * 1024    # say so when a copy may take a moment
 
 
 def build_editor_page(
@@ -67,6 +73,7 @@ def build_editor_page(
         "search_query":   "",
         "search_visible": False,
         "outline_visible": False,
+        "_build":         0,     # bumped on every rebuild, see _rebuild_body
         # Back-references injected after the helpers are defined (see below).
         "_rebuild":       None,
         "_mark_dirty":    None,
@@ -103,6 +110,10 @@ def build_editor_page(
     def _save(e=None) -> None:
         save_entry(st["entry"])
         st["dirty"]      = False
+        try:
+            prune_unreferenced(st["entry"])   # copies of removed attachments
+        except Exception:  # noqa: BLE001 - housekeeping must never block a save
+            log.exception("Could not clean up unused attachment copies")
         save_label.value = "✓ Saved"
         try:
             save_label.update()
@@ -127,20 +138,33 @@ def build_editor_page(
         after_id,            # str | None
         existing_bid: str | None = None,
     ) -> None:
-        def on_result(path: str) -> None:
-            if not path:
-                return
+        async def _attach(path: str) -> None:
+            stored = path
+            try:
+                if os.path.getsize(path) > _BIG_FILE_BYTES:
+                    _snack("Copying the file into your journal…")
+                # Off the UI thread: copying a big video must not freeze the app.
+                stored = await asyncio.to_thread(copy_into_journal, path, st["entry"]["id"])
+            except OSError as ex:
+                log.warning("Could not copy %s into the journal: %s", path, ex)
+                _snack("Could not copy the file, so the entry links to the original "
+                       f"instead ({ex.strerror or ex}).", "#FFB74D")
+
             if existing_bid:
                 for b in st["entry"].get("blocks", []):
                     if b["id"] == existing_bid:
-                        b["content"] = path
-                        _mark_dirty()
-                        _rebuild_body()
-                        return
+                        b["content"] = stored
+                        break
+                else:
+                    return
             else:
-                add_block_to_entry(st["entry"], btype, path, after_id=after_id)
-                _mark_dirty()
-                _rebuild_body()
+                add_block_to_entry(st["entry"], btype, stored, after_id=after_id)
+            _mark_dirty()
+            _rebuild_body()
+
+        def on_result(path: str) -> None:
+            if path:
+                page.run_task(_attach, path)
 
         pick_open_file(page, on_result=on_result, allowed_extensions=None)
 
@@ -164,6 +188,13 @@ def build_editor_page(
     # ── Body rebuild ──────────────────────────────────────────────────────────
     def _rebuild_body() -> None:
         text_fields.clear()
+        # Block wrappers get a key so the outline can scroll to them.  The key
+        # must be new on every rebuild: Flet 0.85 treats a control whose key
+        # matches one from the previous build as "frozen", and everything inside
+        # it (text fields, the Run button, language dropdown) then raises
+        # "Frozen controls cannot be updated" on its next change.
+        st["_build"] += 1
+        build = st["_build"]
         controls: list[ft.Control] = []
 
         # ── Search bar (view mode only) ───────────────────────────────────────
@@ -223,7 +254,7 @@ def build_editor_page(
             else:
                 rendered = _render_block_view(block, page, st)
             # Wrap in a keyed Container so body_col.scroll_to() can find it.
-            controls.append(ft.Container(content=rendered, key=f"block_{i}"))
+            controls.append(ft.Container(content=rendered, key=f"block_{build}_{i}"))
 
         body_col.controls = controls
         try:
@@ -233,7 +264,7 @@ def build_editor_page(
 
         # ── Rebuild the outer layout if the outline panel is toggled ──────────
         def _scroll_to_block(idx: int) -> None:
-            scroll_to_key(body_col, f"block_{idx}", duration=300)
+            scroll_to_key(body_col, f"block_{build}_{idx}", duration=300)
 
         if st["outline_visible"]:
             _layout_row.controls = [
@@ -353,9 +384,18 @@ def build_editor_page(
         on_click=_save,
     )
 
+    def _flush_if_dirty() -> bool:
+        """Save unsaved edits; used when the user leaves by any route but Back."""
+        if not st["dirty"]:
+            return False
+        _save()
+        return True
+
+    autosave.register(_flush_if_dirty)
+
     def _back_clicked(e) -> None:
-        if st["dirty"]:
-            _save()
+        _flush_if_dirty()
+        autosave.unregister(_flush_if_dirty)
         on_back()
 
     search_toggle_btn = ft.IconButton(

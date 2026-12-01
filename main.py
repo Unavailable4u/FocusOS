@@ -16,7 +16,7 @@ from modules.tasks import build_tasks
 from modules.expenses import build_expenses
 from modules.expenses.engine import load_expense_data
 from modules.dashboard import build_dashboard
-from modules.journal import build_journal
+from modules.journal import build_journal, flush_unsaved as flush_journal
 from modules.settings import build_settings
 from modules.glass_theme import (
     register_wallpaper_container,
@@ -132,6 +132,7 @@ def main(page: ft.Page):
 
     def _leave_page():
         """Forget everything that belongs to the page about to be replaced."""
+        flush_journal()                 # save an open journal entry (patch 06)
         pomodoro_controller.detach_view()
         shortcuts.release_focus()
         _pomodoro_toggle["fn"] = None

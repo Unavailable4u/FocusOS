@@ -74,6 +74,8 @@ except ModuleNotFoundError:
     sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     import data_manager as dm
 
+from .attachments import delete_entry_files
+
 
 # ── Category storage ──────────────────────────────────────────────────────────
 
@@ -287,6 +289,7 @@ def delete_entry(entry_id: str) -> bool:
         if removed:
             data["journal"] = kept
             dm.save_data(data)
+            delete_entry_files(entry_id)      # copied attachments go with it
             print(
                 f"[journal.data] delete_entry: removed entry {entry_id!r} "
                 f"({before} → {len(kept)} entries)",
