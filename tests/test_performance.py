@@ -8,27 +8,26 @@ from datetime import date, timedelta
 import pytest
 
 import data_manager as dm
+import db_store
 from modules.page_cache import PageCache
 
 
 @pytest.fixture
 def counters(monkeypatch):
-    """Counts full parses of data.json and writes to it."""
+    """Counts full reads of the database and committed writes to it."""
     count = {"reads": 0, "writes": 0}
-    read, write = dm._read_json, dm._write_json_atomic
+    read, write = db_store.read_all, db_store.write_changes
 
-    def counted_read(path):
-        if os.path.abspath(path) == os.path.abspath(dm.DATA_FILE):
-            count["reads"] += 1
-        return read(path)
+    def counted_read(conn):
+        count["reads"] += 1
+        return read(conn)
 
-    def counted_write(path, data):
-        if os.path.abspath(path) == os.path.abspath(dm.DATA_FILE):
-            count["writes"] += 1
-        return write(path, data)
+    def counted_write(conn, data, state):
+        count["writes"] += 1
+        return write(conn, data, state)
 
-    monkeypatch.setattr(dm, "_read_json", counted_read)
-    monkeypatch.setattr(dm, "_write_json_atomic", counted_write)
+    monkeypatch.setattr(db_store, "read_all", counted_read)
+    monkeypatch.setattr(db_store, "write_changes", counted_write)
     return count
 
 
@@ -40,13 +39,12 @@ def _clean_cache():
 
 
 def _on_disk() -> dict:
-    with open(dm.DATA_FILE, encoding="utf-8") as f:
-        return json.load(f)
+    return db_store.read_file(dm.db_path())
 
 
 # ── cache ─────────────────────────────────────────────────────────────────────
 
-def test_file_is_parsed_once_however_often_it_is_read(counters):
+def test_database_is_read_once_however_often_it_is_read(counters):
     dm.add_task("A", 1)
     dm.invalidate_cache()
     counters["reads"] = 0
@@ -69,24 +67,29 @@ def test_saving_does_not_cost_a_re_read(counters):
     assert [t["title"] for t in saved["tasks"]] == ["A", "B"] and len(saved["expenses"]) == 1
 
 
-def test_a_file_changed_behind_the_apps_back_is_noticed():
+def test_a_database_changed_behind_the_apps_back_is_noticed():
     dm.add_task("A", 1)
     revision = dm.data_revision()
-    other = _on_disk()
-    other["tasks"].append({"id": "x", "title": "Edited elsewhere", "quadrant": 1, "completed": False})
-    with open(dm.DATA_FILE, "w", encoding="utf-8") as f:
-        json.dump(other, f, indent=2)
+    other = db_store.connect(dm.db_path())          # another program, same file
+    try:
+        data, state = db_store.read_all(other)
+        data["tasks"].append({"id": "x", "title": "Edited elsewhere", "quadrant": 1,
+                              "completed": False})
+        db_store.write_changes(other, data, state)
+    finally:
+        other.close()
     assert [t["title"] for t in dm.load_data()["tasks"]] == ["A", "Edited elsewhere"]
     assert dm.data_revision() != revision
 
 
 def test_a_damaged_file_is_still_recovered_with_a_warm_cache():
     dm.add_task("A", 1)
-    dm.add_task("B", 2)                 # now there is a .bak holding the previous save
-    with open(dm.DATA_FILE, "w", encoding="utf-8") as f:
-        f.write("{ not json")
+    dm._take_daily_snapshot()           # a snapshot holding [A] to recover from
+    dm.add_task("B", 2)
+    with open(dm.db_path(), "wb") as f:
+        f.write(b"{ not a database")
     data = dm.load_data()
-    assert [t["title"] for t in data["tasks"]]            # restored, not empty
+    assert [t["title"] for t in data["tasks"]] == ["A"]      # restored, not empty
     assert dm.pop_recovery_notice()
 
 
@@ -94,11 +97,12 @@ def test_a_failed_save_does_not_leave_unsaved_edits_in_memory(monkeypatch):
     dm.add_task("A", 1)
     data = dm.load_data()
     data["tasks"].append({"id": "ghost", "title": "never saved", "quadrant": 1})
+
     def disk_full(*args, **kwargs):
         raise OSError("disk full")
 
     with monkeypatch.context() as scoped:
-        scoped.setattr(dm, "_write_json_atomic", disk_full)
+        scoped.setattr(db_store, "write_changes", disk_full)
         with pytest.raises(OSError):
             dm.save_data(data)
     assert [t["title"] for t in dm.load_data()["tasks"]] == ["A"]
@@ -140,17 +144,17 @@ def test_settings_and_goals_are_copies():
     assert dm.get_goals()["category_budgets"] == {}
 
 
-def test_old_indented_files_load_and_new_files_are_compact():
-    dm.add_task("A", 1)
-    snapshot = _on_disk()
+def test_an_old_indented_data_json_is_migrated_and_the_database_takes_over():
+    snapshot = dm._default_data()
+    snapshot["tasks"] = [{"id": "a", "title": "A", "quadrant": 1, "completed": False}]
+    os.makedirs(os.path.dirname(dm.DATA_FILE), exist_ok=True)
     with open(dm.DATA_FILE, "w", encoding="utf-8") as f:
         json.dump(snapshot, f, indent=4)
-    dm.invalidate_cache()
     assert dm.load_data()["tasks"][0]["title"] == "A"
     dm.add_task("B", 1)
-    with open(dm.DATA_FILE, encoding="utf-8") as f:
-        text = f.read()
-    assert "\n" not in text and len(_on_disk()["tasks"]) == 2
+    assert not os.path.exists(dm.DATA_FILE)          # kept as data.json.pre-sqlite
+    assert os.path.exists(dm.DATA_FILE + ".pre-sqlite")
+    assert [t["title"] for t in _on_disk()["tasks"]] == ["A", "B"]
 
 
 # ── revision and memo ─────────────────────────────────────────────────────────

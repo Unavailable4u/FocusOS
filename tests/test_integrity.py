@@ -5,6 +5,7 @@ import os
 import pytest
 
 import data_manager as dm
+import db_store
 
 
 @pytest.fixture
@@ -102,7 +103,7 @@ def test_repair_is_idempotent_and_writes_nothing_when_clean(store):
     data["tasks"] = [_legacy_task(1, "A"), _legacy_task(1, "B")]
     dm.save_data(data)
     assert dm.repair_data_integrity()["changed"] is True
-    path = store / "data.json"
+    path = store / "focusos.db"
     before = (path.read_bytes(), path.stat().st_mtime_ns)
     assert dm.repair_data_integrity()["changed"] is False
     assert (path.read_bytes(), path.stat().st_mtime_ns) == before
@@ -116,9 +117,9 @@ def test_repair_snapshots_before_changing_and_leaves_a_notice(store):
 
     dm.repair_data_integrity()
 
-    snaps = list((store / "backups").glob("pre-repair-02-*.json"))
+    snaps = list((store / "backups").glob("pre-repair-02-*.db"))
     assert len(snaps) == 1
-    assert [t["id"] for t in json.loads(snaps[0].read_text())["tasks"]] == [1, 1]
+    assert [t["id"] for t in db_store.read_file(str(snaps[0]))["tasks"]] == [1, 1]
     notice = dm.pop_recovery_notice()
     assert notice and "shared an ID" in notice
 
@@ -128,7 +129,7 @@ def test_clean_data_gives_no_notice_and_no_snapshot(store):
     dm.pop_recovery_notice()
     dm.repair_data_integrity()
     assert dm.pop_recovery_notice() is None
-    assert not list((store / "backups").glob("pre-repair-02-*.json"))
+    assert not list((store / "backups").glob("pre-repair-02-*.db"))
 
 
 def test_initialize_db_runs_the_repair(store):

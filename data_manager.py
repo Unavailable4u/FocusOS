@@ -3,21 +3,34 @@ data_manager.py
 ---------------
 Single persistence layer for FocusOS.
 
-Storage guarantees (fix 01 - safe storage):
+SQLite storage (fix 10; replaces the data.json file of fix 01):
+  * The data is one SQLite file, focusos.db (tables: see db_store.py).
+    load_data() and save_data() work exactly as before, so no other module
+    changed: load_data() returns one dict, callers edit it and save it. Only
+    the records that changed are written, in one transaction.
+  * A one-time migration reads an existing data.json, builds focusos.db under
+    another name, reads it back and compares it with the JSON, and only then
+    puts it in place. data.json is renamed data.json.pre-sqlite, never deleted.
+    If any step fails the app stops with the error and data.json is untouched.
+  * Backup button: writes the data as one JSON file (backup_data); restore
+    reads a JSON file or a FocusOS .db (restore_data).
+  * The first save of each day first copies the database to
+    backups/focusos-YYYY-MM-DD.db (newest SNAPSHOT_KEEP days), using SQLite's
+    online backup, so a snapshot is consistent while the app runs.
+  * A database that is corrupt, empty or missing is never overwritten. It is
+    moved aside as focusos.corrupt-<timestamp>.db and the newest readable
+    backup (a daily snapshot, or the data.json.bak / data-*.json left by older
+    versions) is restored. pop_recovery_notice() tells the UI what happened.
+  * A database written by a newer FocusOS is refused and left untouched.
+
+Safe storage (fix 01):
   * Data lives in a fixed per-user folder, never the current directory:
-      Windows  %APPDATA%\FocusOS\data.json
-      macOS    ~/Library/Application Support/FocusOS/data.json
-      Linux    $XDG_DATA_HOME/focusos/data.json  (~/.local/share/focusos)
+      Windows  %APPDATA%\\FocusOS
+      macOS    ~/Library/Application Support/FocusOS
+      Linux    $XDG_DATA_HOME/focusos  (~/.local/share/focusos)
     Override with the FOCUSOS_DATA_DIR environment variable.
-  * Every save is atomic: write a temp file, fsync, then os.replace().
-    A crash mid-save leaves the previous file intact.
-  * The previous good file is kept as data.json.bak, and one snapshot per
-    day is kept in backups/ (newest SNAPSHOT_KEEP days).
-  * A corrupt or empty data.json is never overwritten with defaults. It is
-    copied aside as data.corrupt-<timestamp>.json and the newest readable
-    backup is restored. pop_recovery_notice() tells the UI what happened.
-  * A legacy data.json sitting next to the app (or in the launch folder)
-    is migrated into the data folder on first run.
+  * A data.json sitting next to the app (or in the launch folder) is moved
+    into the data folder on first run, then migrated to the database.
 
 Data integrity guarantees (fix 02):
   * Tasks and expenses carry a stable UUID "id". Nothing is ever looked up by
@@ -44,9 +57,9 @@ Dashboard (fix 08):
     reads it).
 
 Performance (fix 09):
-  * data.json is parsed once and kept in memory. load_data() returns that one
-    shared dict; it re-reads the file only when the file itself changed on
-    disk (checked with a cheap os.stat on every call). A page build used to
+  * The data is read once and kept in memory. load_data() returns that one
+    shared dict; it re-reads the database only when the file changed (checked
+    with os.stat and PRAGMA data_version on every call). A page build used to
     parse the whole file 200-300 times.
   * Contract: mutate the dict from load_data() and call save_data() with it,
     as before. save_data() makes the saved dict the live copy. If a save
@@ -67,7 +80,7 @@ import json
 import logging
 import math
 import os
-import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -75,6 +88,8 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta
+
+import db_store
 
 log = logging.getLogger("focusos.data")
 
@@ -114,16 +129,25 @@ def _default_data_dir() -> str:
     return os.path.join(base, "focusos")
 
 
+# Since fix 10 the data lives in focusos.db, next to this path. DATA_FILE is
+# still the anchor for the data folder (get_data_dir() is its folder) and the
+# place an older version's data.json is found and migrated from.
 DATA_FILE = os.path.join(_default_data_dir(), "data.json")
 
 _lock = threading.RLock()
 _legacy_checked = False
 _recovery_notice: str | None = None
 
+# The open database (fix 10). All guarded by _lock.
+_conn: sqlite3.Connection | None = None
+_conn_path: str | None = None
+_conn_ino: int | None = None
+_synced = None                       # db_store.SyncState: what the database holds
+
 # In-memory cache (fix 09). All guarded by _lock.
 _cache: dict | None = None
 _cache_path: str | None = None
-_cache_sig: tuple | None = None      # (mtime_ns, size, inode) of DATA_FILE when cached
+_cache_sig: tuple | None = None      # fingerprint of the database when cached
 _revision = 0                        # bumped whenever the data may have changed
 _memo: dict = {}                     # derived() results for the current revision
 
@@ -131,20 +155,27 @@ _memo: dict = {}                     # derived() results for the current revisio
 # ── Paths ─────────────────────────────────────────────────────────────────────
 
 def get_data_dir() -> str:
-    """Folder that holds data.json, its .bak and the daily backups/."""
+    """Folder that holds focusos.db and its backups/ (and any old data.json)."""
     return os.path.dirname(DATA_FILE)
+
+
+def db_path() -> str:
+    """The database file."""
+    return os.path.join(get_data_dir(), db_store.DB_FILENAME)
 
 
 def set_data_dir(path: str) -> None:
     """Point the data layer at another folder (tests, portable installs)."""
     global DATA_FILE, _legacy_checked
     with _lock:
+        _close_conn()
         DATA_FILE = os.path.join(os.path.abspath(path), "data.json")
         _legacy_checked = False
         _forget_cache()
 
 
-def _backup_path() -> str:
+def _legacy_backup_path() -> str:
+    """data.json.bak, kept by versions before fix 10; still used as a recovery source."""
     return DATA_FILE + ".bak"
 
 
@@ -218,13 +249,20 @@ def _ensure_shape(data: dict) -> dict:
 
 # ── In-memory cache (fix 09) ──────────────────────────────────────────────────
 
-def _file_sig(path: str) -> tuple | None:
-    """Cheap fingerprint of a file, or None if it does not exist."""
-    try:
-        st = os.stat(path)
-    except OSError:
+def _db_sig() -> tuple | None:
+    """
+    Cheap fingerprint of the database file as this connection sees it, or None
+    if there is no open connection or the file cannot be examined. It changes
+    when the file is replaced, or another connection or program commits to it.
+    """
+    if _conn is None or _conn_path != db_path():
         return None
-    return (st.st_mtime_ns, st.st_size, st.st_ino)
+    try:
+        st = os.stat(_conn_path)
+        version = _conn.execute("PRAGMA data_version").fetchone()[0]
+    except (OSError, sqlite3.Error):
+        return None
+    return (st.st_ino, st.st_mtime_ns, st.st_size, version)
 
 
 def _bump_revision() -> None:
@@ -234,37 +272,37 @@ def _bump_revision() -> None:
 
 
 def _forget_cache() -> None:
-    """Drops the cached data. The next load_data() reads the file again."""
-    global _cache, _cache_path, _cache_sig
+    """Drops the cached data. The next load_data() reads the database again."""
+    global _cache, _cache_path, _cache_sig, _synced
     with _lock:
         if _cache is not None:
             _bump_revision()
-        _cache = _cache_path = _cache_sig = None
+        _cache = _cache_path = _cache_sig = _synced = None
 
 
 def _remember(data: dict) -> None:
-    """Makes *data* (just read from, or just written to, DATA_FILE) the live copy."""
+    """Makes *data* (just read from, or just written to, the database) the live copy."""
     global _cache, _cache_path, _cache_sig
     _cache = data
-    _cache_path = DATA_FILE
-    _cache_sig = _file_sig(DATA_FILE)
+    _cache_path = db_path()
+    _cache_sig = _db_sig()
     _bump_revision()
 
 
 def _cache_is_current() -> bool:
-    return (_cache is not None and _cache_path == DATA_FILE
-            and _cache_sig is not None and _cache_sig == _file_sig(DATA_FILE))
+    return (_cache is not None and _cache_path == db_path()
+            and _cache_sig is not None and _cache_sig == _db_sig())
 
 
 def invalidate_cache() -> None:
-    """Forget the in-memory copy (e.g. after something else edited data.json)."""
+    """Forget the in-memory copy (e.g. after something else edited the database)."""
     _forget_cache()
 
 
 def data_revision() -> int:
     """
     A number that changes whenever the data may have changed: any save, or
-    data.json being replaced behind the app's back. Equal numbers mean the
+    the database being changed behind the app's back. Equal numbers mean the
     data is the same, so anything built from it is still valid.
     """
     with _lock:
@@ -353,30 +391,26 @@ def _write_json_atomic(path: str, data: dict) -> None:
     _fsync_dir(folder)
 
 
-def _link_or_copy(src: str, dst: str) -> None:
-    """Atomically makes *dst* a copy of *src* (hard link when possible)."""
-    if os.path.exists(dst) and os.path.samefile(src, dst):
-        return   # already the same file; rename() over a hard link is a no-op
-    tmp = dst + ".tmp"
-    try:
-        os.unlink(tmp)
-    except OSError:
-        pass
-    try:
-        os.link(src, tmp)            # O(1) on NTFS / ext4 / APFS
-    except OSError:
-        shutil.copy2(src, tmp)       # FAT, network shares, etc.
-    _retry(os.replace, tmp, dst)
-
-
 # ── Backups ───────────────────────────────────────────────────────────────────
 
 def _snapshot_name(day: str) -> str:
-    return os.path.join(_snapshot_dir(), f"data-{day}.json")
+    return os.path.join(_snapshot_dir(), f"focusos-{day}.db")
 
 
 def _list_snapshots() -> list[str]:
-    """Daily snapshot paths, newest first."""
+    """Daily database snapshots, newest first."""
+    folder = _snapshot_dir()
+    if not os.path.isdir(folder):
+        return []
+    names = sorted(
+        (n for n in os.listdir(folder) if n.startswith("focusos-") and n.endswith(".db")),
+        reverse=True,
+    )
+    return [os.path.join(folder, n) for n in names]
+
+
+def _list_legacy_snapshots() -> list[str]:
+    """Daily data-YYYY-MM-DD.json snapshots from versions before fix 10, newest first."""
     folder = _snapshot_dir()
     if not os.path.isdir(folder):
         return []
@@ -387,69 +421,146 @@ def _list_snapshots() -> list[str]:
     return [os.path.join(folder, n) for n in names]
 
 
-def _take_daily_snapshot() -> None:
-    """Keeps one copy of data.json per day; prunes to SNAPSHOT_KEEP days."""
+def _take_daily_snapshot(conn=None) -> None:
+    """Keeps one copy of the database per day; prunes to SNAPSHOT_KEEP days."""
+    conn = conn or _conn
     target = _snapshot_name(datetime.now().strftime("%Y-%m-%d"))
     try:
-        os.makedirs(_snapshot_dir(), exist_ok=True)
-        _link_or_copy(DATA_FILE, target)
+        db_store.snapshot(conn, target)
         for old in _list_snapshots()[SNAPSHOT_KEEP:]:
             os.unlink(old)
     except OSError:
         log.exception("Daily snapshot failed")   # never block a save on this
 
 
+def _snapshot_before_first_write_of_day(conn) -> None:
+    """
+    The first save of each day first copies the database as it stood, so the
+    day's snapshot is the state at the start of that day. Nothing is copied
+    for a database that has never held data.
+    """
+    if os.path.exists(_snapshot_name(datetime.now().strftime("%Y-%m-%d"))):
+        return
+    if db_store.is_initialized(conn):
+        _take_daily_snapshot(conn)
+
+
 def create_snapshot(label: str) -> str | None:
-    """Copies the current data.json to backups/<label>-<timestamp>.json."""
+    """Copies the current database to backups/<label>-<timestamp>.db."""
     with _lock:
-        if not os.path.exists(DATA_FILE):
+        if not os.path.exists(db_path()):
             return None
-        os.makedirs(_snapshot_dir(), exist_ok=True)
+        conn = _ensure_ready()
         dest = os.path.join(_snapshot_dir(),
-                            f"{label}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json")
-        shutil.copy2(DATA_FILE, dest)
+                            f"{label}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.db")
+        db_store.snapshot(conn, dest)
         return dest
 
 
 def _backup_candidates() -> list[str]:
-    """Where recovery looks, best first: .bak, then daily snapshots newest first."""
-    return [p for p in [_backup_path(), *_list_snapshots()] if os.path.isfile(p)]
+    """
+    Where recovery looks, best first: daily database snapshots (newest first),
+    then data.json.bak and the daily data-*.json snapshots that versions before
+    fix 10 left behind.
+    """
+    paths = [*_list_snapshots(), _legacy_backup_path(), *_list_legacy_snapshots()]
+    return [p for p in paths if os.path.isfile(p)]
 
 
-def _quarantine(path: str) -> str:
-    """Copies an unreadable data file aside so it is never lost. Raises OSError."""
-    dest = os.path.join(get_data_dir(),
-                        f"data.corrupt-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json")
-    shutil.copy2(path, dest)
+def _read_candidate(path: str) -> dict:
+    """Reads a snapshot, database or JSON. Raises OSError or ValueError if unreadable."""
+    if db_store.is_sqlite_file(path):
+        return _ensure_shape(db_store.read_file(path))
+    return _ensure_shape(_read_json(path))
+
+
+def _move_aside(path: str, prefix: str, suffix: str) -> str:
+    """
+    Renames an unreadable data file to <prefix>-<timestamp><suffix> in the data
+    folder (with a journal file alongside, if any) so it is never lost.
+    Raises OSError if it cannot: better to stop than to overwrite data.
+    """
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    dest = os.path.join(get_data_dir(), f"{prefix}-{stamp}{suffix}")
+    n = 1
+    while os.path.exists(dest):
+        n += 1
+        dest = os.path.join(get_data_dir(), f"{prefix}-{stamp}-{n}{suffix}")
+    _retry(os.replace, path, dest)
+    for side in ("-journal", "-wal", "-shm"):
+        if os.path.exists(path + side):
+            try:
+                os.replace(path + side, dest + side)
+            except OSError:
+                pass
     return dest
 
 
-def _recover(reason: str) -> dict:
-    """Restores the newest readable backup into DATA_FILE and returns it."""
+# ── Opening, migration and recovery ───────────────────────────────────────────
+
+def _install_database(data: dict) -> None:
+    """
+    Builds a brand-new database holding *data* and puts it in place. It is
+    built under another name, read back and compared with *data* first, so a
+    failure leaves nothing half-written at db_path().
+    """
+    final = db_path()
+    building = final + ".new"
+    for stale in (building, building + "-journal"):
+        try:
+            os.unlink(stale)
+        except OSError:
+            pass
+    conn = db_store.connect(building)
+    try:
+        db_store.write_changes(conn, data, db_store.SyncState())
+        mismatched = db_store.differences(conn, data)
+        if mismatched:
+            raise db_store.StorageError(
+                "the new database did not read back identically: " + ", ".join(mismatched))
+    except BaseException:
+        conn.close()
+        for leftover in (building, building + "-journal"):
+            try:
+                os.unlink(leftover)
+            except OSError:
+                pass
+        raise
+    conn.close()
+    _retry(os.replace, building, final)
+
+
+def _recover(reason: str, damaged: str | None = None) -> None:
+    """
+    Leaves a usable database at db_path(): the newest readable backup, or, if
+    none can be read, nothing (an empty one is created on open). The damaged
+    file is moved aside first and its new name is reported.
+    """
     kept = None
-    if os.path.exists(DATA_FILE):
-        # If this copy fails we raise: better to stop than to overwrite data.
-        kept = _quarantine(DATA_FILE)
+    if damaged and os.path.exists(damaged):
+        if db_store.is_sqlite_file(damaged) or damaged == db_path():
+            kept = _move_aside(damaged, "focusos.corrupt", ".db")
+        else:
+            kept = _move_aside(damaged, "data.corrupt", ".json")
 
     for candidate in _backup_candidates():
         try:
-            data = _ensure_shape(_read_json(candidate))
+            data = _read_candidate(candidate)
         except (OSError, ValueError):
             continue
         _repair_in_memory(data)
-        _write_json_atomic(DATA_FILE, data)
+        _install_database(data)
         stamp = datetime.fromtimestamp(os.path.getmtime(candidate)).strftime("%Y-%m-%d %H:%M")
         msg = (f"Your data file was {reason}. FocusOS restored the backup "
                f"from {stamp}. Changes made after that time may be missing.")
         if kept:
             msg += f" The damaged file was kept at:\n{kept}"
         _set_notice(msg)
-        return data
+        return
 
     if kept:
         _set_notice(f"Your data file was {reason} and no backup could be read. "
                     f"FocusOS started with empty data. The damaged file was kept at:\n{kept}")
-    return _default_data()
 
 
 def _migrate_legacy_file() -> None:
@@ -458,7 +569,7 @@ def _migrate_legacy_file() -> None:
     if _legacy_checked:
         return
     _legacy_checked = True
-    if os.path.exists(DATA_FILE):
+    if os.path.exists(DATA_FILE) or os.path.exists(db_path()):
         return
 
     seen, found = set(), []
@@ -487,54 +598,156 @@ def _migrate_legacy_file() -> None:
                 f"{os.path.basename(legacy_path)}.migrated.")
 
 
+def _migrate_json_to_sqlite() -> None:
+    """
+    One-time move from data.json (every version before fix 10) to focusos.db.
+
+    The database is built beside the final name and checked against the JSON
+    before it is put in place, and data.json is only renamed afterwards (to
+    data.json.pre-sqlite), never deleted. If anything fails, data.json is left
+    exactly as it was and the error is raised: the app stops rather than start
+    on an empty database.
+    """
+    try:
+        data = _ensure_shape(_read_json(DATA_FILE))
+    except ValueError as exc:               # damaged data.json: use its backups
+        log.error("data.json unreadable: %s", exc)
+        _recover("damaged", DATA_FILE)
+        return
+
+    _install_database(data)
+
+    kept = DATA_FILE + ".pre-sqlite"
+    n = 1
+    while os.path.exists(kept):
+        n += 1
+        kept = f"{DATA_FILE}.pre-sqlite-{n}"
+    try:
+        _retry(os.replace, DATA_FILE, kept)
+    except OSError:
+        log.warning("Could not rename %s after migrating it", DATA_FILE)
+        kept = DATA_FILE
+    _set_notice(f"FocusOS now keeps your data in a database ({db_store.DB_FILENAME}) "
+                f"instead of data.json. Everything was copied and checked. "
+                f"Your old file was kept as:\n{kept}")
+
+
+def _create_missing_database() -> None:
+    """There is no database file: migrate data.json, or restore a backup, if there is one."""
+    _migrate_legacy_file()
+    if os.path.isfile(DATA_FILE):
+        _migrate_json_to_sqlite()
+    elif _backup_candidates():
+        _recover("missing")
+
+
+def _close_conn() -> None:
+    global _conn, _conn_path, _conn_ino, _synced
+    if _conn is not None:
+        try:
+            _conn.close()
+        except sqlite3.Error:
+            pass
+    _conn = _conn_path = _conn_ino = _synced = None
+
+
+def _open_database() -> None:
+    """Opens focusos.db, first creating it from data.json or a backup if it is missing."""
+    global _conn, _conn_path, _conn_ino, _synced
+    path = db_path()
+    if not os.path.exists(path):
+        _create_missing_database()
+
+    conn = None
+    for attempt in (1, 2):
+        try:
+            conn = db_store.connect(path)
+        except db_store.DatabaseCorrupt as exc:
+            if attempt == 2:
+                raise
+            log.error("%s unreadable: %s", path, exc)
+            _recover("damaged", path)
+            continue
+        if attempt == 1 and not db_store.is_initialized(conn) and _backup_candidates():
+            conn.close()                     # an empty file where backups exist
+            _recover("empty", path)
+            continue
+        break
+
+    _conn, _conn_path, _conn_ino, _synced = conn, path, os.stat(path).st_ino, None
+
+
+def _ensure_ready() -> sqlite3.Connection:
+    """The open connection to the current data folder's database, opening it if needed."""
+    if _conn is not None:
+        path = db_path()
+        try:
+            inode = os.stat(path).st_ino
+        except OSError:
+            inode = None
+        if _conn_path != path or inode is None or inode != _conn_ino:
+            _close_conn()                    # moved, deleted or replaced under us
+            _forget_cache()
+    if _conn is None:
+        _open_database()
+    return _conn
+
+
 # ── Public load / save ────────────────────────────────────────────────────────
 
 def load_data() -> dict:
     """
-    The whole data dict. It is parsed once and then shared (see the fix 09
+    The whole data dict. It is read once and then shared (see the fix 09
     note at the top): edit it and pass it to save_data(), or leave it alone.
     """
+    global _synced
     with _lock:
-        _migrate_legacy_file()
-        sig = _file_sig(DATA_FILE)
-        if sig is None:
-            _forget_cache()
-            if _backup_candidates():
-                return _recover("missing")
-            return _default_data()
-        if _cache_is_current():
-            return _cache
-        # The fingerprint is taken before reading: if the file changes while
-        # we read, the next call sees a different fingerprint and reads again.
-        try:
-            data = _ensure_shape(_read_json(DATA_FILE))
-        except ValueError as exc:   # JSONDecodeError and UnicodeDecodeError included
-            log.error("data.json unreadable: %s", exc)
-            _forget_cache()
-            return _recover("damaged")
-        _remember(data)
-        return data
+        for attempt in (1, 2):
+            conn = _ensure_ready()
+            if _cache_is_current():
+                return _cache
+            try:
+                stored, state = db_store.read_all(conn)
+            except db_store.DatabaseCorrupt as exc:
+                if attempt == 2:
+                    raise
+                log.error("database unreadable: %s", exc)
+                _close_conn()
+                _forget_cache()
+                _recover("damaged", db_path())
+                continue
+            if stored is None:               # nothing has ever been saved
+                _forget_cache()
+                return _default_data()
+            data = _ensure_shape(stored)
+            _remember(data)
+            _synced = state
+            return data
 
 
 def save_data(data: dict) -> None:
+    """
+    Writes *data* to the database: only the records that changed, in one
+    transaction. A failed save leaves the database as it was and drops the
+    in-memory copy, so edits that never reached disk are not kept.
+    """
+    global _synced
     if not isinstance(data, dict):
         raise TypeError("save_data expects a dict")
     with _lock:
+        conn = _ensure_ready()
         try:
-            if os.path.exists(DATA_FILE):
-                try:
-                    _link_or_copy(DATA_FILE, _backup_path())   # keep the last good file
-                except OSError:
-                    log.exception("Could not refresh %s", _backup_path())
-            _write_json_atomic(DATA_FILE, data)
+            if _synced is None:
+                _, _synced = db_store.read_all(conn)
+            data = _ensure_shape(data)
+            _snapshot_before_first_write_of_day(conn)
+            _synced = db_store.write_changes(conn, data, _synced)
         except BaseException:
             # Edits made to the shared dict never reached the disk: forget
             # them, so the next read shows what is really saved.
             _forget_cache()
             raise
         _remember(data)
-        if not os.path.exists(_snapshot_name(datetime.now().strftime("%Y-%m-%d"))):
-            _take_daily_snapshot()
 
 
 # ── Data Export helpers ───────────────────────────────────────────────────────
@@ -583,10 +796,10 @@ def export_expenses_csv(filepath: str) -> bool:
 
 def initialize_db():
     with _lock:
-        if not os.path.exists(DATA_FILE):
-            # load_data() migrates a legacy file or restores a backup when one
-            # exists; otherwise it returns the default shape. Missing keys are
-            # backfilled by load_data() on every read.
+        # Opening the database migrates data.json (fix 10), moves a legacy
+        # file into the data folder, or restores a backup when one is needed.
+        # A database that has never held data gets the default shape.
+        if not db_store.is_initialized(_ensure_ready()):
             save_data(load_data())
 
     # One-time migration: fold any legacy data["budgets"] entries into
@@ -740,21 +953,18 @@ def repair_data_integrity() -> dict:
     writes nothing) when the data is already clean.
 
     Before the first change it copies the current file to
-    backups/pre-repair-02-<timestamp>.json. Returns the summary dict from
+    backups/pre-repair-02-<timestamp>.db. Returns the summary dict from
     _repair_in_memory().
     """
     with _lock:
-        if not os.path.exists(DATA_FILE) and not _backup_candidates():
-            return _repair_in_memory(_default_data())
         data = load_data()
         summary = _repair_in_memory(data)
         if not summary["changed"]:
             return summary
-        if os.path.exists(DATA_FILE):
-            try:
-                create_snapshot("pre-repair-02")
-            except OSError:
-                log.exception("Could not snapshot before repair")
+        try:
+            create_snapshot("pre-repair-02")
+        except OSError:
+            log.exception("Could not snapshot before repair")
         save_data(data)
 
         parts = []
@@ -1274,13 +1484,21 @@ _EXPECTED_KEYS = {"tasks", "expenses", "focus_logs", "categories"}
 
 def backup_data(dest_path: str) -> None:
     """
-    Copies the current DATA_FILE to *dest_path*.
+    Writes a backup of the current data to *dest_path*.
+
+    A path ending in .db gets an exact copy of the database (SQLite's online
+    backup). Anything else gets the data as one JSON file, the format the
+    Backup button has always produced and that restore_data() reads back.
     Raises OSError on any I/O failure so the caller can surface it.
     """
     with _lock:
-        if not os.path.exists(DATA_FILE):
-            save_data(load_data())   # nothing saved yet: write the defaults first
-        shutil.copy2(DATA_FILE, dest_path)
+        if dest_path.lower().endswith(".db"):
+            conn = _ensure_ready()
+            if not db_store.is_initialized(conn):
+                save_data(load_data())       # nothing saved yet: write the defaults first
+            db_store.snapshot(conn, dest_path)
+        else:
+            _write_json_atomic(dest_path, load_data())
 
 
 # Expected container type for each known top-level key.
@@ -1293,7 +1511,8 @@ _KEY_TYPES = {
 
 def validate_backup(src_path: str) -> tuple[bool, str]:
     """
-    Checks that *src_path* is a readable JSON file that looks like FocusOS data.
+    Checks that *src_path* is a readable FocusOS backup: a JSON file, or a
+    FocusOS database (focusos.db or one of its snapshots).
 
     Returns
     -------
@@ -1301,8 +1520,18 @@ def validate_backup(src_path: str) -> tuple[bool, str]:
     (False, reason_string)  – file is invalid, with a human-readable reason
     """
     try:
-        with open(src_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        if db_store.is_sqlite_file(src_path):
+            try:
+                data = db_store.read_file(src_path)
+            except db_store.DatabaseTooNew as exc:
+                return False, str(exc)
+            except db_store.DatabaseCorrupt:
+                return False, "File is not a valid FocusOS database."
+            except ValueError:
+                return False, "The database holds no FocusOS data."
+        else:
+            with open(src_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
     except FileNotFoundError:
         return False, "File not found."
     except (json.JSONDecodeError, ValueError):
@@ -1326,7 +1555,8 @@ def validate_backup(src_path: str) -> tuple[bool, str]:
 
 def restore_data(src_path: str) -> tuple[bool, str]:
     """
-    Validates *src_path* then overwrites DATA_FILE with its contents.
+    Validates *src_path* (a JSON backup or a FocusOS database) then replaces
+    the stored data with its contents.
 
     Returns
     -------
@@ -1338,7 +1568,7 @@ def restore_data(src_path: str) -> tuple[bool, str]:
         return False, reason
 
     try:
-        data = _ensure_shape(_read_json(src_path))
+        data = _read_candidate(src_path)
         _repair_in_memory(data)     # old backups: unique ids, no double-counted focus
         with _lock:
             # Safety net: the data being replaced is kept in backups/.

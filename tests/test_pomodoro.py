@@ -361,9 +361,9 @@ def test_sessions_add_to_older_logs_and_survive_the_repair(store):
 
 
 def test_data_files_from_before_fix_04_gain_the_new_list(store):
-    (store / "data.json").write_text(
-        '{"tasks": [], "expenses": [], "categories": ["Other"], "focus_logs": []}',
-        encoding="utf-8")
-    assert dm.load_data()["focus_sessions"] == []
-    ok, reason = dm.validate_backup(str(store / "data.json"))
+    old_file = '{"tasks": [], "expenses": [], "categories": ["Other"], "focus_logs": []}'
+    (store / "data.json").write_text(old_file, encoding="utf-8")
+    assert dm.load_data()["focus_sessions"] == []      # migrated on first load
+    (store / "old-backup.json").write_text(old_file, encoding="utf-8")
+    ok, reason = dm.validate_backup(str(store / "old-backup.json"))
     assert ok, reason

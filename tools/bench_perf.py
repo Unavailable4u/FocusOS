@@ -31,6 +31,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 import data_manager as dm  # noqa: E402
+import db_store  # noqa: E402
 
 CATEGORIES = ["Study", "Food", "Transport", "Other"]
 
@@ -76,22 +77,21 @@ def make_dataset(days=365, tasks=30, minutes_per_day=240, expenses_per_day=3, se
 
 
 class ParseCounter:
-    """Counts full parses of data.json, however the data layer reads it."""
+    """Counts full reads of the database, however the data layer makes them."""
 
     def __init__(self):
         self.count = 0
-        self._orig = dm._read_json
+        self._orig = db_store.read_all
 
     def __enter__(self):
-        def counted(path):
-            if os.path.abspath(path) == os.path.abspath(dm.DATA_FILE):
-                self.count += 1
-            return self._orig(path)
-        dm._read_json = counted
+        def counted(conn):
+            self.count += 1
+            return self._orig(conn)
+        db_store.read_all = counted
         return self
 
     def __exit__(self, *exc):
-        dm._read_json = self._orig
+        db_store.read_all = self._orig
 
 
 def timed(label, fn, rows):
@@ -119,12 +119,12 @@ def main():
 
     data = make_dataset(days=args.days, tasks=args.tasks)
     dm.save_data(data)
-    size_mb = os.path.getsize(dm.DATA_FILE) / 1e6
+    size_mb = os.path.getsize(dm.db_path()) / 1e6
     if hasattr(dm, "invalidate_cache"):
         dm.invalidate_cache()     # start cold, as the app does: the first read parses the file
     print(f"synthetic data: {args.days} days, {args.tasks} tasks, "
           f"{len(data['focus_logs']):,} focus rows, {len(data['expenses']):,} expenses, "
-          f"data.json {size_mb:.1f} MB\n")
+          f"focusos.db {size_mb:.1f} MB\n")
 
     rows = []
 
@@ -219,7 +219,7 @@ def main():
     print(f"{'measure'.ljust(width)}  {'seconds':>8}  {'JSON parses':>11}")
     for label, seconds, parses in rows:
         print(f"{label.ljust(width)}  {seconds:8.3f}  {parses:11d}")
-    print(f"\ndata.json after the run: {os.path.getsize(dm.DATA_FILE) / 1e6:.1f} MB")
+    print(f"\nfocusos.db after the run: {os.path.getsize(dm.db_path()) / 1e6:.1f} MB")
 
 
 if __name__ == "__main__":

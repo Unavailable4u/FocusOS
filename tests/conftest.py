@@ -19,6 +19,11 @@ def _never_touch_real_data(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(dm, "_PROJECT_DIR", str(safe))
     monkeypatch.setattr(dm, "DATA_FILE", str(safe / "data.json"))
     monkeypatch.chdir(safe)
+    dm._close_conn()
+    dm._forget_cache()
+    yield
+    dm._close_conn()        # release the scratch database before the next test
+    dm._forget_cache()
 
 
 @pytest.fixture(autouse=True)

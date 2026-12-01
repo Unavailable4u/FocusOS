@@ -613,7 +613,7 @@ def _build_backup_restore_section(page: ft.Page) -> ft.Container:
         pick_open_file(
             page,
             on_result=_on_restore_result,
-            allowed_extensions=["json"],
+            allowed_extensions=["json", "db"],
         )
 
     return ft.Container(
@@ -621,10 +621,11 @@ def _build_backup_restore_section(page: ft.Page) -> ft.Container:
             [
                 ft.Text("Backup & Restore", size=16, weight=ft.FontWeight.W_600),
                 ft.Text(
-                    "Save a copy of your data.json, or replace it with a previously "
-                    "saved backup. FocusOS also keeps a daily backup of the last "
-                    f"{dm.SNAPSHOT_KEEP} days and restores it automatically if "
-                    "the data file is ever damaged.",
+                    "Save a copy of your data as a JSON file, or replace your data "
+                    "with a previously saved backup (a .json file, or a database "
+                    "from the backups folder). FocusOS also keeps a daily backup of "
+                    f"the last {dm.SNAPSHOT_KEEP} days and restores it automatically "
+                    "if the database is ever damaged.",
                     size=13,
                     color="grey600",
                 ),
