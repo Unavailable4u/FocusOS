@@ -426,47 +426,48 @@ def get_goal_completion_by_date(target_dates: list, daily_goal_mins: int) -> lis
 
 # ── Badge evaluation ──────────────────────────────────────────────────────────
 
+def _total_focus_minutes(data: dict) -> float:
+    return sum(
+        log.get("duration", 0)
+        for log in data.get("focus_logs", [])
+        if isinstance(log, dict) and isinstance(log.get("duration"), (int, float))
+    )
+
+
 def evaluate_and_unlock_badges() -> list:
+    """
+    Unlocks every badge that has been earned and returns the ones that are new.
+    All new badges are saved together, in one write.
+    """
     data   = dm.load_data()
-    newly_unlocked = []
+    earned = []
 
     if len(data.get("focus_logs", [])) >= 1:
-        if dm.unlock_badge("first_focus"):
-            newly_unlocked.append("first_focus")
+        earned.append("first_focus")
 
     streak = calculate_focus_streak()
     for badge_id, threshold in [("streak_3", 3), ("streak_7", 7), ("streak_30", 30)]:
         if streak >= threshold:
-            if dm.unlock_badge(badge_id):
-                newly_unlocked.append(badge_id)
+            earned.append(badge_id)
 
     completed_count = len([t for t in data.get("tasks", []) if t.get("completed")])
     for badge_id, threshold in [("tasks_10", 10), ("tasks_50", 50)]:
         if completed_count >= threshold:
-            if dm.unlock_badge(badge_id):
-                newly_unlocked.append(badge_id)
+            earned.append(badge_id)
 
-    total_focus_minutes = sum(
-        log.get("duration", 0)
-        for log in data.get("focus_logs", [])
-        if isinstance(log.get("duration"), (int, float))
-    )
-    total_focus_hours = total_focus_minutes / 60
+    total_focus_hours = dm.derived("total_focus_minutes", _total_focus_minutes) / 60
     for badge_id, threshold in [("focus_10h", 10), ("focus_100h", 100)]:
         if total_focus_hours >= threshold:
-            if dm.unlock_badge(badge_id):
-                newly_unlocked.append(badge_id)
+            earned.append(badge_id)
 
     if len(data.get("expenses", [])) >= 10:
-        if dm.unlock_badge("expense_logged_10"):
-            newly_unlocked.append("expense_logged_10")
+        earned.append("expense_logged_10")
 
     monthly_budget = dm.get_goals().get("monthly_expense_budget", 0)
     if budget_month_achieved(data.get("expenses", []), monthly_budget):
-        if dm.unlock_badge("budget_month"):
-            newly_unlocked.append("budget_month")
+        earned.append("budget_month")
 
-    return newly_unlocked
+    return dm.unlock_badges(earned)
 
 
 def spend_by_month(expenses: list) -> dict[str, float]:

@@ -42,8 +42,26 @@ Dashboard (fix 08):
     period it was completed in. Tasks completed before this fix have no date.
   * BADGE_DEFINITIONS is back (fix 01 dropped it while the dashboard still
     reads it).
+
+Performance (fix 09):
+  * data.json is parsed once and kept in memory. load_data() returns that one
+    shared dict; it re-reads the file only when the file itself changed on
+    disk (checked with a cheap os.stat on every call). A page build used to
+    parse the whole file 200-300 times.
+  * Contract: mutate the dict from load_data() and call save_data() with it,
+    as before. save_data() makes the saved dict the live copy. If a save
+    fails, the cache is dropped, so edits that never reached disk are not
+    kept. Never keep a reference across calls and mutate it without saving.
+  * data_revision() counts changes. derived() memoises read-only results
+    (totals, indexes) until the next change.
+  * get_settings() and get_goals() return copies, so callers that edit them
+    cannot change the live data by accident.
+  * Saves write compact JSON (the C encoder is several times faster than
+    indented output, and a year of data is a 13 MB file). Reading is
+    unaffected, and old indented files load as before.
 """
 
+import copy
 import csv
 import json
 import logging
@@ -102,6 +120,13 @@ _lock = threading.RLock()
 _legacy_checked = False
 _recovery_notice: str | None = None
 
+# In-memory cache (fix 09). All guarded by _lock.
+_cache: dict | None = None
+_cache_path: str | None = None
+_cache_sig: tuple | None = None      # (mtime_ns, size, inode) of DATA_FILE when cached
+_revision = 0                        # bumped whenever the data may have changed
+_memo: dict = {}                     # derived() results for the current revision
+
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
 
@@ -116,6 +141,7 @@ def set_data_dir(path: str) -> None:
     with _lock:
         DATA_FILE = os.path.join(os.path.abspath(path), "data.json")
         _legacy_checked = False
+        _forget_cache()
 
 
 def _backup_path() -> str:
@@ -190,6 +216,78 @@ def _ensure_shape(data: dict) -> dict:
     return data
 
 
+# ── In-memory cache (fix 09) ──────────────────────────────────────────────────
+
+def _file_sig(path: str) -> tuple | None:
+    """Cheap fingerprint of a file, or None if it does not exist."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+def _bump_revision() -> None:
+    global _revision
+    _revision += 1
+    _memo.clear()
+
+
+def _forget_cache() -> None:
+    """Drops the cached data. The next load_data() reads the file again."""
+    global _cache, _cache_path, _cache_sig
+    with _lock:
+        if _cache is not None:
+            _bump_revision()
+        _cache = _cache_path = _cache_sig = None
+
+
+def _remember(data: dict) -> None:
+    """Makes *data* (just read from, or just written to, DATA_FILE) the live copy."""
+    global _cache, _cache_path, _cache_sig
+    _cache = data
+    _cache_path = DATA_FILE
+    _cache_sig = _file_sig(DATA_FILE)
+    _bump_revision()
+
+
+def _cache_is_current() -> bool:
+    return (_cache is not None and _cache_path == DATA_FILE
+            and _cache_sig is not None and _cache_sig == _file_sig(DATA_FILE))
+
+
+def invalidate_cache() -> None:
+    """Forget the in-memory copy (e.g. after something else edited data.json)."""
+    _forget_cache()
+
+
+def data_revision() -> int:
+    """
+    A number that changes whenever the data may have changed: any save, or
+    data.json being replaced behind the app's back. Equal numbers mean the
+    data is the same, so anything built from it is still valid.
+    """
+    with _lock:
+        if _cache is not None and not _cache_is_current():
+            _forget_cache()          # the file changed on disk: bumps the revision
+        return _revision
+
+
+def derived(key: str, build):
+    """
+    Returns build(data), computed once per revision of the data and then
+    reused until the next save. The result is shared: treat it as read-only.
+    """
+    with _lock:
+        revision = data_revision()
+        if key in _memo:
+            return _memo[key]
+        value = build(load_data())
+        if revision == _revision:        # load_data() may itself have changed things
+            _memo[key] = value
+        return value
+
+
 # ── Low-level I/O ─────────────────────────────────────────────────────────────
 
 def _retry(fn, *args):
@@ -234,7 +332,9 @@ def _fsync_dir(folder: str) -> None:
 
 def _write_json_atomic(path: str, data: dict) -> None:
     """Serialises *data* and atomically replaces *path* with it."""
-    payload = json.dumps(data, indent=4, ensure_ascii=False)  # fail before touching disk
+    # Compact output: with indent=None json uses its C encoder, which is much
+    # faster on a year of data. Fail here, before touching the disk.
+    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     folder = os.path.dirname(path)
     os.makedirs(folder, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".focusos-", suffix=".tmp", dir=folder)
@@ -390,29 +490,49 @@ def _migrate_legacy_file() -> None:
 # ── Public load / save ────────────────────────────────────────────────────────
 
 def load_data() -> dict:
+    """
+    The whole data dict. It is parsed once and then shared (see the fix 09
+    note at the top): edit it and pass it to save_data(), or leave it alone.
+    """
     with _lock:
         _migrate_legacy_file()
-        if not os.path.exists(DATA_FILE):
+        sig = _file_sig(DATA_FILE)
+        if sig is None:
+            _forget_cache()
             if _backup_candidates():
                 return _recover("missing")
             return _default_data()
+        if _cache_is_current():
+            return _cache
+        # The fingerprint is taken before reading: if the file changes while
+        # we read, the next call sees a different fingerprint and reads again.
         try:
-            return _ensure_shape(_read_json(DATA_FILE))
+            data = _ensure_shape(_read_json(DATA_FILE))
         except ValueError as exc:   # JSONDecodeError and UnicodeDecodeError included
             log.error("data.json unreadable: %s", exc)
+            _forget_cache()
             return _recover("damaged")
+        _remember(data)
+        return data
 
 
 def save_data(data: dict) -> None:
     if not isinstance(data, dict):
         raise TypeError("save_data expects a dict")
     with _lock:
-        if os.path.exists(DATA_FILE):
-            try:
-                _link_or_copy(DATA_FILE, _backup_path())   # keep the last good file
-            except OSError:
-                log.exception("Could not refresh %s", _backup_path())
-        _write_json_atomic(DATA_FILE, data)
+        try:
+            if os.path.exists(DATA_FILE):
+                try:
+                    _link_or_copy(DATA_FILE, _backup_path())   # keep the last good file
+                except OSError:
+                    log.exception("Could not refresh %s", _backup_path())
+            _write_json_atomic(DATA_FILE, data)
+        except BaseException:
+            # Edits made to the shared dict never reached the disk: forget
+            # them, so the next read shows what is really saved.
+            _forget_cache()
+            raise
+        _remember(data)
         if not os.path.exists(_snapshot_name(datetime.now().strftime("%Y-%m-%d"))):
             _take_daily_snapshot()
 
@@ -1000,6 +1120,29 @@ def get_focus_sessions(date_str: str | None = None) -> list:
     return sorted(sessions, key=lambda s: s.get("start", ""), reverse=True)
 
 
+def get_focus_minutes_by_task() -> dict:
+    """
+    {task title: total focused minutes, all time}, from hourly_task_distribution.
+
+    Built once per revision of the data (see derived()), so the Tasks page can
+    ask for every task without scanning every day of history each time. The
+    dict is shared: do not edit it.
+    """
+    def build(data: dict) -> dict:
+        totals: dict = {}
+        for hours in data.get("hourly_task_distribution", {}).values():
+            if not isinstance(hours, dict):
+                continue
+            for cell in hours.values():
+                if not isinstance(cell, dict):
+                    continue
+                for title, minutes in cell.items():
+                    if isinstance(minutes, (int, float)) and not isinstance(minutes, bool):
+                        totals[title] = totals.get(title, 0) + minutes
+        return totals
+    return derived("focus_minutes_by_task", build)
+
+
 # ── Settings helpers ──────────────────────────────────────────────────────────
 
 def get_settings() -> dict:
@@ -1020,7 +1163,9 @@ def get_settings() -> dict:
                                           or category the first time it is shown
                                           (modules.color_palette); do not edit by hand
     """
-    return load_data().get("settings", {})
+    # A copy: callers edit what they get back, and the live data must only
+    # change through save_settings().
+    return copy.deepcopy(load_data().get("settings", {}))
 
 
 def save_settings(updates: dict) -> None:
@@ -1064,6 +1209,21 @@ def unlock_badge(badge_id: str) -> bool:
     current.append(badge_id)
     save_settings({"unlocked_badges": current})
     return True
+
+
+def unlock_badges(badge_ids) -> list:
+    """
+    Unlocks every badge in *badge_ids* that is not unlocked yet, with a single
+    save. Returns the newly unlocked ids, in the order given.
+    """
+    current = get_unlocked_badges()
+    fresh = []
+    for badge_id in badge_ids:
+        if badge_id not in current and badge_id not in fresh:
+            fresh.append(badge_id)
+    if fresh:
+        save_settings({"unlocked_badges": current + fresh})
+    return fresh
 
 
 # ── Color override helpers ────────────────────────────────────────────────────
@@ -1239,7 +1399,7 @@ def get_goals() -> dict:
                                           — THIS IS THE SOLE SOURCE OF TRUTH for
                                           per-category budgets across the whole app.
     """
-    goals = dict(load_data().get("goals", {}))
+    goals = copy.deepcopy(load_data().get("goals", {}))   # a copy; see get_settings()
     for key, default in _DEFAULT_GOALS.items():
         if key not in goals:
             goals[key] = {} if isinstance(default, dict) else default

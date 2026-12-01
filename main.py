@@ -12,6 +12,7 @@ from modules.pomodoro.pomodoro import build_pomodoro
 from modules.pomodoro import controller as pomodoro_controller
 from modules import color_palette
 from modules import shortcuts
+from modules.page_cache import PageCache
 from modules.flet_compat import show_snackbar
 from modules.tasks import build_tasks
 from modules.expenses import build_expenses
@@ -64,10 +65,22 @@ def main(page: ft.Page):
     # ── Pomodoro toggle ref ───────────────────────────────────────────────────
     _pomodoro_toggle = {"fn": None}
 
+    # ── Pages kept alive between tab switches (fix 09) ────────────────────────
+    # Dashboard (0), Tasks (2) and Expenses (3) are the heavy pages and only
+    # show saved data, so they are reused until the data changes or the day
+    # rolls over. Pomodoro, Journal and Settings hold their own working state
+    # and are always built fresh.
+    page_cache = PageCache(keep={0, 2, 3})
+
     # ── Navigation core ───────────────────────────────────────────────────────
     def _navigate_to(index: int):
         """Build and display the page for *index*; update the rail highlight."""
         _leave_page()
+        cached = page_cache.get(index)
+        if cached is not None:
+            content_area.content = cached
+            content_area.update()
+            return
         try:
             if index == 0:
                 # Build the dashboard layout but do NOT let it self-paint yet.
@@ -79,6 +92,7 @@ def main(page: ft.Page):
                 if hasattr(layout, "refresh"):
                     layout.refresh()
                 color_palette.flush_color_assignments()
+                page_cache.put(index, layout)    # stamped after any save the build made
                 # Return early — content_area is already updated above.
                 return
 
@@ -105,6 +119,7 @@ def main(page: ft.Page):
 
             content_area.update()
             color_palette.flush_color_assignments()
+            page_cache.put(index, content_area.content)
 
         except Exception as exc:
             # Surface any build error as a visible message instead of silent fail
@@ -226,6 +241,7 @@ def main(page: ft.Page):
 
         if any(needle in title.lower() for title in task_titles):
             _leave_page()
+            page_cache.drop(2)          # a filtered view is not the page to reuse
             sidebar_rail.selected_index = 2
             content_area.content = build_tasks(page, initial_query=query, on_focus_task=switch_to_pomodoro_with_task)
             content_area.update()
@@ -241,6 +257,7 @@ def main(page: ft.Page):
 
         if any(needle in title.lower() for title in expense_titles):
             _leave_page()
+            page_cache.drop(3)
             sidebar_rail.selected_index = 3
             content_area.content = build_expenses(page, initial_query=query)
             content_area.update()

@@ -72,15 +72,8 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
     }
 
     def get_task_invested_time(task_title):
-        data = dm.load_data()
-        distribution = data.get("hourly_task_distribution", {})
-        total_minutes = 0
-        for date_str, hours_dict in distribution.items():
-            if isinstance(hours_dict, dict):
-                for hour_str, tasks_dict in hours_dict.items():
-                    if isinstance(tasks_dict, dict):
-                        total_minutes += tasks_dict.get(task_title, 0)
-        return int(total_minutes)
+        # One pass over the history per change to the data, not one per task.
+        return int(dm.get_focus_minutes_by_task().get(task_title, 0))
 
     def format_total_time(total_minutes):
         if total_minutes == 0:
