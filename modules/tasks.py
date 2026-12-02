@@ -1,3 +1,4 @@
+import logging
 import flet as ft
 import sys
 import os
@@ -13,6 +14,8 @@ from modules.glass_theme import create_glass_card
 from modules.file_dialogs import pick_save_path   # ← P4-T2
 from modules.flet_compat import show_snackbar
 from modules.date_picker import pick_date
+
+log = logging.getLogger("focusos")
 
 # ── Native desktop notifications (Windows only) ──────────────────────────────
 _toaster = None
@@ -30,7 +33,7 @@ def _notify(title: str, message: str, duration: int = 5) -> None:
     try:
         _toaster.show_toast(title, message, duration=duration, threaded=True)
     except Exception:
-        pass
+        log.warning("_notify: _toaster.show_toast() failed", exc_info=True)
 
 
 def check_overdue_tasks_and_notify() -> int:

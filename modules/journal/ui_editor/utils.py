@@ -11,6 +11,7 @@ _open_python_path_dialog(page, rebuild_fn, lang)
 _open_file_externally(path)        — open a file with the OS default app
 """
 from __future__ import annotations
+import logging
 import os
 
 import flet as ft
@@ -21,6 +22,8 @@ from .code_runner import (
     get_python_path, get_configured_python_path, get_custom_runners,
     set_python_path, set_custom_runners, find_bash, _exists,
 )
+
+log = logging.getLogger("focusos.journal")
 
 
 # ── Settings label ────────────────────────────────────────────────────────────
@@ -131,7 +134,7 @@ def _open_python_path_dialog(
             try:
                 page.update()
             except Exception:
-                pass
+                log.debug("_on_save: page.update() failed", exc_info=True)
         rebuild_fn()
 
     def _on_cancel(e):
@@ -140,7 +143,7 @@ def _open_python_path_dialog(
             try:
                 page.update()
             except Exception:
-                pass
+                log.debug("_on_cancel: page.update() failed", exc_info=True)
 
     dlg = ft.AlertDialog(
         modal=True,
@@ -195,4 +198,4 @@ def _open_file_externally(path: str) -> None:
         else:
             subprocess.Popen(["xdg-open", path])
     except Exception:
-        pass
+        log.warning("Could not open %s with the system viewer", path, exc_info=True)

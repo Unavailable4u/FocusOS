@@ -463,7 +463,7 @@ def build_pomodoro(page: ft.Page):
         try:
             sound_dropdown.update()
         except Exception:
-            pass
+            log.debug("_register_custom_sound: sound_dropdown.update() failed", exc_info=True)
         if state["sound_enabled"]:
             _apply_sound_state()
 
@@ -486,12 +486,14 @@ def build_pomodoro(page: ft.Page):
             if not p.strip():
                 error_text.value = "Please enter a file path."
                 try: error_text.update()
-                except Exception: pass
+                except Exception:
+                    log.debug("_on_confirm: error_text.update() failed", exc_info=True)
                 return
             if not os.path.isfile(p.strip()):
                 error_text.value = "File not found. Check the path and try again."
                 try: error_text.update()
-                except Exception: pass
+                except Exception:
+                    log.debug("_on_confirm: error_text.update() failed", exc_info=True)
                 return
             shortcuts.release_focus(path_field)
             close_dialog(page, dialog)

@@ -9,10 +9,13 @@ Owns the transition between:
 Exposes build_journal(page) — the function main.py calls.
 """
 from __future__ import annotations
+import logging
 import flet as ft
-from .data import load_all_entries, build_new_entry, save_entry
+from .data import load_all_entries, build_new_entry
 from .ui_folder import build_folder_page
 from .ui_editor import build_editor_page
+
+log = logging.getLogger("focusos.journal")
 
 
 def build_journal(page: ft.Page) -> ft.Control:
@@ -41,7 +44,7 @@ def build_journal(page: ft.Page) -> ft.Control:
         try:
             nav_stack.update()
         except Exception:
-            pass
+            log.debug("_show_folder: nav_stack.update() failed", exc_info=True)
 
     def _show_entry(entry_id: str, edit_mode: bool):
         """Navigate to the editor/viewer for an existing entry."""
@@ -62,7 +65,7 @@ def build_journal(page: ft.Page) -> ft.Control:
         try:
             nav_stack.update()
         except Exception:
-            pass
+            log.debug("_show_entry: nav_stack.update() failed", exc_info=True)
 
     def _new_entry():
         """
@@ -91,7 +94,7 @@ def build_journal(page: ft.Page) -> ft.Control:
         try:
             nav_stack.update()
         except Exception:
-            pass
+            log.debug("_new_entry: nav_stack.update() failed", exc_info=True)
 
     # ── Initial render: start at the folder list ──────────────────────────────
     _show_folder()

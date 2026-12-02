@@ -58,14 +58,19 @@ Block schema (each element in "blocks"):
 Backward-compatible: old entries (with went_well/blockers) are auto-migrated on first
 read into the new block format so existing data is never lost.
 
-Categories are stored in journal_categories.json next to this file.
+Categories are stored in journal_categories.json in the per-user data folder
+(older versions kept it next to this file; it is copied over on first use).
 Use load_categories() / save_categories() / add_category() / remove_category()
 to manage them at runtime. PRESET_CATEGORIES is kept as the hardcoded fallback
 used only when the JSON file is absent.
 """
 
 from __future__ import annotations
-import sys, os, uuid, json
+import json
+import logging
+import os
+import sys
+import uuid
 from datetime import datetime
 
 try:
@@ -76,14 +81,37 @@ except ModuleNotFoundError:
 
 from .attachments import delete_entry_files
 
+log = logging.getLogger("focusos.journal")
+
 
 # ── Category storage ──────────────────────────────────────────────────────────
 
-# Path to the categories JSON file — sits next to this source file.
-_CATEGORIES_PATH: str = os.path.join(
+_CATEGORIES_FILENAME = "journal_categories.json"
+
+# Where older versions kept the file: next to this source file.
+_LEGACY_CATEGORIES_PATH: str = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
-    "journal_categories.json",
+    _CATEGORIES_FILENAME,
 )
+
+
+def _categories_path() -> str:
+    """The categories file in the per-user data folder."""
+    return os.path.join(dm.get_data_dir(), _CATEGORIES_FILENAME)
+
+
+def _read_category_list(path: str) -> list[str] | None:
+    """The list stored at *path*, or None if the file is missing or not a list."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        log.warning("Could not read the category list %s", path, exc_info=True)
+        return None
+    return data if isinstance(data, list) else None
+
 
 # Hardcoded fallback / seed list used when journal_categories.json is missing.
 PRESET_CATEGORIES: list[str] = [
@@ -96,29 +124,35 @@ PRESET_CATEGORIES: list[str] = [
 def load_categories() -> list[str]:
     """
     Return the current master category list.
-    Reads from journal_categories.json; falls back to PRESET_CATEGORIES and
-    writes the defaults to disk so the file is created on first use.
+
+    Reads <data dir>/journal_categories.json.  If that file is missing, the list
+    an older version kept next to the source is copied over (so nobody loses
+    their categories); failing that, PRESET_CATEGORIES is written as the seed.
     """
-    try:
-        if os.path.isfile(_CATEGORIES_PATH):
-            with open(_CATEGORIES_PATH, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, list):
-                return data
-    except Exception:
-        pass
+    cats = _read_category_list(_categories_path())
+    if cats is not None:
+        return cats
+    legacy = _read_category_list(_LEGACY_CATEGORIES_PATH)
+    if legacy is not None:
+        log.info("Moved the journal category list into the data folder")
+        save_categories(legacy)
+        return legacy
     # File missing or corrupt — seed from defaults and persist.
     save_categories(list(PRESET_CATEGORIES))
     return list(PRESET_CATEGORIES)
 
 
 def save_categories(cats: list[str]) -> None:
-    """Persist the master category list to journal_categories.json."""
+    """Persist the master category list to <data dir>/journal_categories.json."""
+    path = _categories_path()
+    tmp = path + ".tmp"
     try:
-        with open(_CATEGORIES_PATH, "w", encoding="utf-8") as f:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(cats, f, indent=2, ensure_ascii=False)
-    except Exception:
-        pass
+        os.replace(tmp, path)
+    except OSError:
+        log.warning("Could not save the category list to %s", path, exc_info=True)
 
 
 def add_category(name: str) -> list[str]:
@@ -274,10 +308,10 @@ def delete_entry(entry_id: str) -> bool:
     keys do not exist on journal entries.
 
     Returns True if the entry was found and removed, False if the id was not
-    present.  Exceptions from dm are caught, logged to stderr, and converted
+    present.  Exceptions from dm are caught, logged, and converted
     to a False return so callers always receive a plain bool.
     """
-    print(f"[journal.data] delete_entry: looking for id={entry_id!r}", flush=True)
+    log.debug("delete_entry: looking for id=%r", entry_id)
     try:
         data    = dm.load_data()
         journal = data.get("journal", [])
@@ -290,28 +324,14 @@ def delete_entry(entry_id: str) -> bool:
             data["journal"] = kept
             dm.save_data(data)
             delete_entry_files(entry_id)      # copied attachments go with it
-            print(
-                f"[journal.data] delete_entry: removed entry {entry_id!r} "
-                f"({before} → {len(kept)} entries)",
-                flush=True,
-            )
+            log.info("delete_entry: removed entry %r (%d -> %d entries)", entry_id, before, len(kept))
         else:
-            print(
-                f"[journal.data] delete_entry: id {entry_id!r} not found "
-                f"(journal has {before} entries)",
-                flush=True,
-            )
+            log.warning("delete_entry: id %r not found (journal has %d entries)", entry_id, before)
 
         return removed
 
     except Exception:
-        import traceback
-        print(
-            f"[journal.data] delete_entry({entry_id!r}) raised an exception:\n"
-            f"{traceback.format_exc()}",
-            file=sys.stderr,
-            flush=True,
-        )
+        log.error("delete_entry(%r) raised an exception", entry_id, exc_info=True)
         return False
 
 

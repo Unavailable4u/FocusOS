@@ -23,9 +23,12 @@ so it is safe to call unconditionally every launch.
 
 from __future__ import annotations
 
+import logging
 import flet as ft
 import data_manager as dm
 from modules.flet_compat import close_dialog, show_dialog
+
+log = logging.getLogger("focusos")
 
 
 # ── Palette / style constants (match dashboard dark theme) ───────────────────
@@ -227,7 +230,8 @@ def _run_wizard(page: ft.Page, on_complete: callable) -> None:  # noqa: C901
             error_text.value   = err
             error_text.visible = True
             try: error_text.update()
-            except Exception: pass
+            except Exception:
+                log.debug("on_next: error_text.update() failed", exc_info=True)
             return
 
         if state["step"] < TOTAL_STEPS - 1:

@@ -38,6 +38,7 @@ filters the list by "id", calls dm.save_data() only when something was
 removed, and returns a bool.  No changes to storage logic were needed.
 """
 from __future__ import annotations
+import logging
 import flet as ft
 from ..color_utils import with_alpha
 from ..flet_compat import show_dialog, show_snackbar
@@ -45,10 +46,11 @@ from datetime import datetime, timedelta, date as date_type
 from typing import Callable
 
 from .data import (
-    load_all_entries, delete_entry, build_new_entry, save_entry,
-    search_entries, get_display_title, get_preview_text,
-    load_categories, MOODS, mood_emoji, mood_word, mood_color,
+    delete_entry, search_entries, get_display_title, get_preview_text,
+    load_categories, mood_emoji, mood_word, mood_color,
 )
+
+log = logging.getLogger("focusos.journal")
 
 # ── Color constants ───────────────────────────────────────────────────────────
 BG_PAGE   = "#0B0E14"
@@ -156,7 +158,7 @@ def build_folder_page(
             filter_label_text.update()
             filter_bar.update()
         except Exception:
-            pass
+            log.debug("_update_filter_bar: filter_label_text.update() failed", exc_info=True)
 
     # ── Custom-range dialog ───────────────────────────────────────────────────
     def _open_custom_range_dialog():
@@ -189,7 +191,8 @@ def build_folder_page(
             if dlg_ref:
                 dlg_ref[0].open = False
                 try: page.update()
-                except Exception: pass
+                except Exception:
+                    log.debug("_close_dlg: page.update() failed", exc_info=True)
 
         def _confirm(e):
             from_raw = (from_field.value or "").strip()
@@ -200,17 +203,20 @@ def build_folder_page(
             except ValueError:
                 err_text.value = "Invalid date — use YYYY-MM-DD format."
                 try: err_text.update()
-                except Exception: pass
+                except Exception:
+                    log.debug("_confirm: err_text.update() failed", exc_info=True)
                 return
             if fd and td and fd > td:
                 err_text.value = "'From' date must not be after 'To' date."
                 try: err_text.update()
-                except Exception: pass
+                except Exception:
+                    log.debug("_confirm: err_text.update() failed", exc_info=True)
                 return
             state["date_filter"] = {"mode": "custom", "from_date": fd, "to_date": td}
             date_range_dd.value = "custom"
             try: date_range_dd.update()
-            except Exception: pass
+            except Exception:
+                log.debug("_confirm: date_range_dd.update() failed", exc_info=True)
             _close_dlg()
             _update_filter_bar()
             _refresh_month_bar()
@@ -320,7 +326,8 @@ def build_folder_page(
                 }
                 date_range_dd.value = "custom"
                 try: date_range_dd.update()
-                except Exception: pass
+                except Exception:
+                    log.debug("_on_month_click: date_range_dd.update() failed", exc_info=True)
                 _update_filter_bar()
                 _refresh_month_bar()
                 _reload_cards()
@@ -343,7 +350,8 @@ def build_folder_page(
 
         month_bar.controls = chips
         try: month_bar.update()
-        except Exception: pass
+        except Exception:
+            log.debug("_refresh_month_bar: month_bar.update() failed", exc_info=True)
 
     # ── Widgets declared early ────────────────────────────────────────────────
     search_field = ft.TextField(
@@ -398,7 +406,8 @@ def build_folder_page(
             chips.append(_make_cat_chip(c))
         category_chips_row.controls = chips
         try: category_chips_row.update()
-        except Exception: pass
+        except Exception:
+            log.debug("_refresh_chips: category_chips_row.update() failed", exc_info=True)
 
     # ── Snackbar helper ───────────────────────────────────────────────────────
     def _show_snack(message: str, color: str = "#00FFFF") -> None:
@@ -560,17 +569,12 @@ def build_folder_page(
         outermost ft.Container via card.data = entry_id.  The removal filter
         here is a single getattr() call that cannot go wrong.
         """
-        print(f"[ui_folder] _confirm_delete: entry_id={entry_id!r}", flush=True)
+        log.debug("_confirm_delete: entry_id=%r", entry_id)
 
         try:
             success = delete_entry(entry_id)
         except Exception:
-            import traceback
-            print(
-                f"[ui_folder] delete_entry raised unexpectedly:\n"
-                f"{traceback.format_exc()}",
-                flush=True,
-            )
+            log.error("delete_entry raised unexpectedly", exc_info=True)
             success = False
 
         state["confirm_delete_id"] = None
@@ -585,7 +589,7 @@ def build_folder_page(
             try:
                 cards_column.update()
             except Exception:
-                pass
+                log.debug("_confirm_delete: cards_column.update() failed", exc_info=True)
 
             # Full reload so entry count, sort order, and result_count are fresh.
             _reload_cards()
@@ -619,7 +623,7 @@ def build_folder_page(
             cards_column.update()
             result_count.update()
         except Exception:
-            pass
+            log.debug("_reload_cards: cards_column.update() failed", exc_info=True)
 
     # ── Search handler ────────────────────────────────────────────────────────
     def on_search_change(e):

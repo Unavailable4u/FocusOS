@@ -13,6 +13,7 @@ All mutable state is passed in via *st* and the callback parameters;
 nothing is read from module-level globals.
 """
 from __future__ import annotations
+import logging
 from datetime import datetime
 
 import flet as ft
@@ -27,6 +28,8 @@ from ..data import (
     load_categories, add_category, remove_category,
     mood_emoji, mood_word, mood_color, mood_label,
 )
+
+log = logging.getLogger("focusos.journal")
 
 
 def _build_header(
@@ -180,7 +183,7 @@ def _build_header(
                 try:
                     page.update()
                 except Exception:
-                    pass
+                    log.debug("_confirm: page.update() failed", exc_info=True)
             rebuild_fn()
 
         def _cancel(e) -> None:
@@ -189,7 +192,7 @@ def _build_header(
                 try:
                     page.update()
                 except Exception:
-                    pass
+                    log.debug("_cancel: page.update() failed", exc_info=True)
 
         name_field.on_submit = _confirm
 
@@ -252,7 +255,7 @@ def _build_header(
             try:
                 btn.update()
             except Exception:
-                pass
+                log.debug("_on_del_hover: btn.update() failed", exc_info=True)
 
         del_btn.on_hover = _on_del_hover
 

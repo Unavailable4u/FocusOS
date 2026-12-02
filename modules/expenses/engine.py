@@ -1,6 +1,6 @@
 import sys
 import os
-from datetime import datetime, timedelta, date as date_type
+from datetime import datetime, timedelta
 
 try:
     import data_manager as dm

@@ -1,13 +1,15 @@
+import logging
 import flet as ft
 import flet_charts as fch
-import os
 from datetime import datetime, timedelta
 import data_manager as dm
-from .engine import load_expense_data, save_expense_data, get_filter_date_range, get_filter_banner_string, get_filtered_expenses
+from .engine import load_expense_data, save_expense_data, get_filter_banner_string, get_filtered_expenses
 from modules.color_palette import get_expense_color
 from modules.file_dialogs import pick_save_path   # ← P4-T3
 from modules.flet_compat import show_snackbar
 from modules.date_picker import pick_date
+
+log = logging.getLogger("focusos.expenses")
 
 # Budget progress bar colours
 _BUDGET_OK      = "#00E676"   # green  — under 80 %
@@ -56,7 +58,8 @@ def build_expenses(page: ft.Page, initial_query: str = None):
     def _set_entry_date(day):
         expense_date_input.value = day.strftime("%Y-%m-%d")
         try: expense_date_input.update()
-        except Exception: pass
+        except Exception:
+            log.debug("_set_entry_date: expense_date_input.update() failed", exc_info=True)
 
     def trigger_entry_calendar(e):
         try:
@@ -188,7 +191,7 @@ def build_expenses(page: ft.Page, initial_query: str = None):
         try:
             inline_budget_input.update()
         except Exception:
-            pass
+            log.debug("manage_cat_dropdown_changed: inline_budget_input.update() failed", exc_info=True)
 
     def save_budget_clicked(e):
         """Saves the budget entered in the inline field for whichever
@@ -628,7 +631,7 @@ def build_expenses(page: ft.Page, initial_query: str = None):
             legend_container.update(); ledger_container.update()
             budget_panel_container.update(); inline_budget_input.update()
         except Exception:
-            pass
+            log.debug("refresh_expense_view: filter_status_banner.update() failed", exc_info=True)
 
     # ── UI CONTROLS ───────────────────────────────────────────────────────────
     search_field = ft.TextField(

@@ -1,3 +1,4 @@
+import logging
 import flet as ft
 from datetime import datetime
 
@@ -21,6 +22,8 @@ from .glass_theme import (
 )
 from .theme import ACCENT, DANGER, SURFACE, border_all
 from .pomodoro.controller import forget_logged_focus
+
+log = logging.getLogger("focusos")
 
 
 # ── Shared swatch-picker factory ──────────────────────────────────────────────
@@ -333,7 +336,7 @@ def _build_wallpaper_section(page: ft.Page) -> ft.Container:
         try:
             status_text.update()
         except Exception:
-            pass
+            log.debug("_set_status: status_text.update() failed", exc_info=True)
 
     def _active_border() -> ft.Border:
         s = ft.BorderSide(2, "white")
@@ -349,13 +352,13 @@ def _build_wallpaper_section(page: ft.Page) -> ft.Container:
         try:
             current_label.update()
         except Exception:
-            pass
+            log.debug("_refresh_ui: current_label.update() failed", exc_info=True)
 
         reset_btn.visible = bool(new_path)
         try:
             reset_btn.update()
         except Exception:
-            pass
+            log.debug("_refresh_ui: reset_btn.update() failed", exc_info=True)
 
         for ref, (_, filename, _) in zip(preset_tile_refs, PRESETS):
             if ref.current is None:
@@ -368,14 +371,14 @@ def _build_wallpaper_section(page: ft.Page) -> ft.Container:
             try:
                 ref.current.update()
             except Exception:
-                pass
+                log.debug("_refresh_ui: ref.current.update() failed", exc_info=True)
 
     def _apply_path(dest_path: str, label: str) -> None:
         dm.set_background_image_path(dest_path)
         try:
             update_background_wallpaper(dest_path)
         except Exception:
-            pass
+            log.warning("_apply_path: update_background_wallpaper() failed", exc_info=True)
         _refresh_ui(dest_path)
         _set_status(f"Wallpaper set to {label}", ok=True)
 
@@ -486,7 +489,7 @@ def _build_wallpaper_section(page: ft.Page) -> ft.Container:
         try:
             update_background_wallpaper("")
         except Exception:
-            pass
+            log.warning("on_reset_click: update_background_wallpaper() failed", exc_info=True)
         _refresh_ui("")
         _set_status("Background reset to default.", ok=True)
 
@@ -542,7 +545,7 @@ def _build_backup_restore_section(page: ft.Page) -> ft.Container:
         try:
             status_text.update()
         except Exception:
-            pass
+            log.debug("_set_status: status_text.update() failed", exc_info=True)
 
     def _on_backup_result(dest_path: str | None) -> None:
         if not dest_path:

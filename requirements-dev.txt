@@ -1,0 +1,4 @@
+# Everything needed to lint and test FocusOS:  pip install -r requirements-dev.txt
+-r requirements.txt
+pytest==9.2.0
+ruff==0.17.6

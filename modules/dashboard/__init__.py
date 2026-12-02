@@ -82,7 +82,7 @@ def build_dashboard(page: ft.Page):
         try:
             badge_notification_lbl.update()
         except Exception:
-            pass
+            log.debug("_show_badge_notification: badge_notification_lbl.update() failed", exc_info=True)
 
         async def _clear_after_delay():
             await asyncio.sleep(8)
@@ -90,12 +90,12 @@ def build_dashboard(page: ft.Page):
             try:
                 badge_notification_lbl.update()
             except Exception:
-                pass
+                log.debug("_clear_after_delay: badge_notification_lbl.update() failed", exc_info=True)
 
         try:
             page.run_task(_clear_after_delay)
         except Exception:
-            pass
+            log.debug("_show_badge_notification: page.run_task() failed", exc_info=True)
 
     def repaint_dashboard_ui():
         nonlocal time_offset
@@ -109,12 +109,14 @@ def build_dashboard(page: ft.Page):
 
         dashboard_title_lbl.value = _get_dashboard_title()
         try: dashboard_title_lbl.update()
-        except Exception: pass
+        except Exception:
+            log.debug("repaint_dashboard_ui: dashboard_title_lbl.update() failed", exc_info=True)
 
         btn_next.disabled   = (time_offset >= 0)
         btn_next.icon_color = "grey700" if (time_offset >= 0) else "#00FFFF"
         try: btn_next.update()
-        except Exception: pass
+        except Exception:
+            log.debug("repaint_dashboard_ui: btn_next.update() failed", exc_info=True)
 
         display_dates = []
         for d_str in m["target_dates"]:
@@ -125,7 +127,8 @@ def build_dashboard(page: ft.Page):
 
         dashboard_subtitle_lbl.value = get_date_range_display_string(current_interval, display_dates)
         try: dashboard_subtitle_lbl.update()
-        except Exception: pass
+        except Exception:
+            log.debug("repaint_dashboard_ui: dashboard_subtitle_lbl.update() failed", exc_info=True)
 
         f_hours, f_mins = divmod(m["total_focus_mins"], 60)
         card_focus.content    = create_stat_card(
@@ -168,11 +171,13 @@ def build_dashboard(page: ft.Page):
         else:
             streak_badge.visible    = False
         try: streak_badge.update()
-        except Exception: pass
+        except Exception:
+            log.debug("repaint_dashboard_ui: streak_badge.update() failed", exc_info=True)
 
         quote_lbl.value = f'"{get_quote_for_today(streak)}"'
         try: quote_lbl.update()
-        except Exception: pass
+        except Exception:
+            log.debug("repaint_dashboard_ui: quote_lbl.update() failed", exc_info=True)
 
         chrono_bar_graph.content = build_chrono_timeline_graph(
             current_interval, m["chrono_distribution"], m["target_dates"])
@@ -230,7 +235,7 @@ def build_dashboard(page: ft.Page):
             focus_spend_chart.update()
             dashboard_layout_view.update()
         except Exception:
-            pass
+            log.debug("repaint_dashboard_ui: card_focus.update() failed", exc_info=True)
 
         _scroll_monthly_graph_to_end()
 
@@ -245,7 +250,7 @@ def build_dashboard(page: ft.Page):
                     if hasattr(inner_scroll_wrapper, "content") and inner_scroll_wrapper.content:
                         await inner_scroll_wrapper.content.scroll_to(offset=-1, duration=100)
             except Exception:
-                pass
+                log.debug("_do_scroll: ignored error", exc_info=True)
 
         page.run_task(_do_scroll)
 

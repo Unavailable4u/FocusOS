@@ -1,6 +1,5 @@
 import flet as ft
 from datetime import datetime
-from modules.color_palette import get_expense_color
 
 
 def build_daily_trend_graph(filtered_items, currency_symbol="৳"):

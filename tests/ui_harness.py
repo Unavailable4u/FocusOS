@@ -12,7 +12,6 @@ import dataclasses
 
 import msgpack
 
-import flet as ft
 from flet.controls.base_control import BaseControl
 from flet.controls.context import _context_page
 from flet.messaging.connection import Connection

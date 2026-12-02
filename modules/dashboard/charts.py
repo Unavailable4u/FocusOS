@@ -4,8 +4,7 @@ from datetime import datetime
 
 import data_manager as dm
 from modules.color_palette import get_unified_color
-from modules.glass_theme import create_glass_card, get_active_glass_theme
-from modules.dashboard import engine
+from modules.glass_theme import create_glass_card
 
 
 def _uniform_border():
@@ -188,7 +187,7 @@ def build_upcoming_goal_pie_panel(
         donut_label  = f"{agg_pct}%"
         subtitle_top = f"{int(total_done)}m of {int(daily_goal)}m"
         subtitle_bot = (
-            f"Goal met 🎉" if agg_pct >= 100
+            "Goal met 🎉" if agg_pct >= 100
             else f"{int(daily_goal - total_done)}m remaining"
         )
     elif current_interval == "Weekly":
@@ -605,10 +604,6 @@ def build_monthly_budget_chart() -> ft.Container:
             amt      = date_map[d]
             seg_w    = min(amt / total_track, 1.0)   # fraction of full track
             seg_expand = max(1, int(seg_w * 1000))   # expand units (integer)
-            try:
-                day_num = datetime.strptime(d, "%Y-%m-%d").strftime("%-d")
-            except ValueError:
-                day_num = d[-2:].lstrip("0") or d[-2:]
             tip = f"{d}  {currency_symbol}{amt:,.0f}"
             segments.append(ft.Container(
                 expand=seg_expand,

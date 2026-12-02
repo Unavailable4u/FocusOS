@@ -1,14 +1,18 @@
 """
-modules/journal/editor/code_output_store.py
-─────────────────────────────────────────────
+modules/journal/ui_editor/code_output_store.py
+──────────────────────────────────────────────
 Persists code-block run output (stdout text + optional plot image) to disk
 so it survives a rebuild or a switch between edit/view mode, instead of
 living only in transient in-memory state.
 
 Layout
 ──────
-assets/journal/<block_id>_output.txt   — captured stdout/output text
-assets/journal/<block_id>_plot.png     — captured matplotlib plot, if any
+<data dir>/journal_outputs/<block_id>_output.txt   — captured stdout/output text
+<data dir>/journal_outputs/<block_id>_plot.png     — captured matplotlib plot, if any
+
+The files live in the per-user data folder, not in the install folder or the
+current directory.  Older versions wrote them to ``assets/journal/``; any found
+there are moved across the first time the folder is used.
 
 Public API
 ──────────
@@ -21,16 +25,60 @@ load_saved_output(block_id)        -> dict | None
 """
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 
-_OUTPUT_DIR = os.path.join("assets", "journal")
+try:
+    import data_manager as dm
+except ModuleNotFoundError:  # pragma: no cover - only when run from elsewhere
+    import sys
+
+    sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
+    import data_manager as dm
+
+log = logging.getLogger("focusos.journal")
+
+_OUTPUT_DIRNAME = "journal_outputs"
+_APP_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+_SUFFIXES = ("_output.txt", "_plot.png")
+_migrated: set[str] = set()      # data folders whose old outputs were already moved
+
+
+def _legacy_dirs() -> list[str]:
+    """Where older versions wrote: relative to the launch folder, or the app folder."""
+    dirs = [os.path.abspath(os.path.join("assets", "journal")),
+            os.path.join(_APP_ROOT, "assets", "journal")]
+    return list(dict.fromkeys(dirs))
+
+
+def _migrate_legacy(target: str) -> None:
+    """Move outputs saved by older versions into *target* (never overwrites)."""
+    if target in _migrated:
+        return
+    _migrated.add(target)
+    for old_dir in _legacy_dirs():
+        if not os.path.isdir(old_dir) or os.path.abspath(old_dir) == os.path.abspath(target):
+            continue
+        for name in os.listdir(old_dir):
+            if not name.endswith(_SUFFIXES):
+                continue
+            src, dst = os.path.join(old_dir, name), os.path.join(target, name)
+            if os.path.exists(dst):
+                continue
+            try:
+                shutil.move(src, dst)
+                log.info("Moved saved code output %s into the data folder", name)
+            except OSError:
+                log.warning("Could not move saved code output %s", src, exc_info=True)
 
 
 def output_dir() -> str:
-    """Ensure assets/journal/ exists and return its path."""
-    os.makedirs(_OUTPUT_DIR, exist_ok=True)
-    return _OUTPUT_DIR
+    """Ensure <data dir>/journal_outputs/ exists and return its path."""
+    path = os.path.join(dm.get_data_dir(), _OUTPUT_DIRNAME)
+    os.makedirs(path, exist_ok=True)
+    _migrate_legacy(path)
+    return path
 
 
 def output_paths(block_id: str) -> tuple[str, str]:
@@ -48,7 +96,7 @@ def clear_saved_output(block_id: str) -> None:
             if os.path.isfile(path):
                 os.remove(path)
         except OSError:
-            pass
+            log.warning("Could not delete saved output %s", path, exc_info=True)
 
 
 def save_output(block_id: str, text: str, plot_path: str | None = None) -> None:
@@ -56,7 +104,7 @@ def save_output(block_id: str, text: str, plot_path: str | None = None) -> None:
     Persist run output for *block_id*, clearing any previous output first.
 
     plot_path, if given and pointing at an existing file, is copied into
-    the assets/journal/ directory (renamed to <block_id>_plot.png). The
+    the journal_outputs/ folder (renamed to <block_id>_plot.png). The
     source file at plot_path is left untouched.
     """
     clear_saved_output(block_id)
@@ -66,13 +114,13 @@ def save_output(block_id: str, text: str, plot_path: str | None = None) -> None:
         with open(txt_path, "w", encoding="utf-8") as f:
             f.write(text or "")
     except OSError:
-        pass
+        log.warning("Could not save code output to %s", txt_path, exc_info=True)
 
     if plot_path and os.path.isfile(plot_path):
         try:
             shutil.copyfile(plot_path, png_path)
         except OSError:
-            pass
+            log.warning("Could not save the plot to %s", png_path, exc_info=True)
 
 
 def load_saved_output(block_id: str) -> dict | None:

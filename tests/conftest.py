@@ -27,6 +27,31 @@ def _never_touch_real_data(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _never_touch_real_journal_files(tmp_path_factory, monkeypatch):
+    """
+    The journal looks in the source folder for files older versions wrote there
+    (categories, saved code output) and moves them into the data folder. Aim
+    those look-ups at a scratch folder so a test never moves a developer's files.
+    """
+    safe = tmp_path_factory.mktemp("journal_legacy")
+    try:
+        from modules.journal import data as journal_data
+        from modules.journal.ui_editor import code_output_store
+    except ImportError:          # flet is not installed; nothing to redirect
+        return
+    monkeypatch.setattr(code_output_store, "_APP_ROOT", str(safe))
+    monkeypatch.setattr(journal_data, "_LEGACY_CATEGORIES_PATH", str(safe / "journal_categories.json"))
+
+
+@pytest.fixture(autouse=True)
+def _close_log_files():
+    """main() opens a log file in the data folder; release it after each test (Windows)."""
+    yield
+    from modules.logging_setup import shutdown_logging
+    shutdown_logging()
+
+
+@pytest.fixture(autouse=True)
 def _fresh_glass_theme():
     """Theme and colour choices are module state: start and finish every test clean."""
     from modules import color_palette

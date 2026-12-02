@@ -153,7 +153,7 @@ def _render_code_edit(
             try:
                 control.update()
             except Exception:      # not on screen: the editor was rebuilt
-                pass
+                log.debug("_set_running_ui: control.update() failed", exc_info=True)
 
     def _show_result(fallback_text: str) -> None:
         """Show what the last run saved.  Called on the UI loop when a run ends."""
@@ -166,7 +166,7 @@ def _render_code_edit(
         try:
             output_col.update()
         except Exception:
-            pass
+            log.debug("_show_result: output_col.update() failed", exc_info=True)
         _set_running_ui(False)
 
     async def _drive(live: _Live) -> None:
@@ -194,7 +194,7 @@ def _render_code_edit(
             try:
                 run_btn.update()
             except Exception:
-                pass
+                log.debug("_run_clicked: run_btn.update() failed", exc_info=True)
             live.run.stop()
             return
         live = _Live(
@@ -252,7 +252,7 @@ def _render_code_edit(
         try:
             settings_label.update()
         except Exception:
-            pass
+            log.debug("_lang_changed: settings_label.update() failed", exc_info=True)
 
     lang_dd.on_select = _lang_changed
 

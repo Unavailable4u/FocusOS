@@ -1,5 +1,6 @@
 import flet as ft
 import asyncio
+import logging
 import sys
 import os
 
@@ -28,23 +29,26 @@ from modules.glass_theme import (
     sidebar_background,
     update_background_wallpaper,
 )
+from modules.logging_setup import setup_logging
 from modules.theme import ACCENT, BORDER, DANGER
 
 import data_manager as dm
 from modules.onboarding import show_onboarding_if_needed
 
+log = logging.getLogger("focusos")
+
 
 def main(page: ft.Page):
     import traceback
-    page.on_error = lambda e: print(f"PAGE ERROR: {e.data}")
+    setup_logging(dm.get_data_dir())
+    page.on_error = lambda e: log.error("Flet page error: %s", e.data)
 
-    # Bootstrap data.json (creates it with the default goals shape and runs
-    # the legacy-budget migration) before anything else touches the data layer.
+    # Bootstrap the database (creates it with the default goals shape and runs
+    # the legacy migrations) before anything else touches the data layer.
     try:
         dm.initialize_db()
     except Exception:
-        print("CRASH in initialize_db:")
-        traceback.print_exc()
+        log.critical("Could not initialise the database; the app cannot start", exc_info=True)
         return
 
     # Use the glass theme the user saved last time.  Without this the app
@@ -111,8 +115,7 @@ def main(page: ft.Page):
                     content_area.content = build_settings(page)
                 except Exception:
                     err = traceback.format_exc()
-                    print(">>> EXCEPTION in settings build:")
-                    print(err)
+                    log.error("Settings page failed to build:\n%s", err)
                     content_area.content = ft.Text(
                         err, color=DANGER, size=11, selectable=True
                     )
@@ -123,6 +126,7 @@ def main(page: ft.Page):
 
         except Exception as exc:
             # Surface any build error as a visible message instead of silent fail
+            log.error("Page %s failed to build", index, exc_info=True)
             content_area.content = ft.Text(
                 f"Error loading page {index}:\n{exc}",
                 color=DANGER, size=13,

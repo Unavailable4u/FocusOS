@@ -184,7 +184,6 @@ def _build_legend() -> ft.Row:
 
 
 def _build_focus_dna_panel(num_days: int) -> ft.Container:
-    completion_map = engine.get_daily_completion_map(num_days)
     minutes_map    = _day_minutes_lookup(num_days)
 
     weekday_mins   = [0.0] * 7

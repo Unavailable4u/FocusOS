@@ -31,8 +31,8 @@ def clean_date_string(raw_date):
             parts = raw_date.strip().split('-')
             if len(parts) == 3:
                 return f"{int(parts[0]):04d}-{int(parts[1]):02d}-{int(parts[2]):02d}"
-    except Exception:
-        pass
+    except ValueError:
+        pass                      # not numeric: fall through and return it as text
     return str(raw_date).strip()
 
 

@@ -1,16 +1,85 @@
-# Expense Tracker & Productivity Suite
-A personal dashboard for managing daily expenses and task tracking, built with Python and Flet.
+# FocusOS
+
+A desktop productivity suite built with Python and [Flet](https://flet.dev): tasks, a Pomodoro timer,
+an expense tracker, a code-capable journal, and a dashboard that ties them together. Everything is stored
+locally in a SQLite database; there is no account and no network access.
 
 ## Features
-- **Dashboard**: Real-time expense metrics and charts.
-- **Expenses**: Log, edit, and categorize your daily spending.
-- **Pomodoro**: Integrated focus timer.
 
-## Setup Instructions
-1. Clone this repository: `git clone <github.com/Unavailable4u/FocusOS>`
-2. Install dependencies: `pip install -r requirements.txt`
-3. Run the app: `python main.py`
+- **Dashboard**: focus time, streaks, badges, task and spending summaries, and charts by day, week and month.
+- **Pomodoro**: wall-clock timer with focus and break sprints, per-task time logging and optional ambient sound.
+- **Tasks**: Eisenhower matrix (four quadrants) with due dates, completion tracking and a "Focus on this" shortcut.
+- **Expenses**: categories, monthly budget, filters by period and category, trend and pie charts.
+- **Journal**: block-based entries (text, code, attachments) with categories, moods, search, and a code runner
+  for Python, Bash and other languages.
+- **Settings**: glass themes and wallpapers, goals, currency, backup and restore.
+
+## Requirements
+
+- Python 3.10 or newer
+- Windows, macOS or Linux
+
+## Setup
+
+```bash
+git clone https://github.com/Unavailable4u/FocusOS.git
+cd FocusOS
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+python main.py
+```
+
+## Where your data lives
+
+FocusOS never writes its data into the project folder. It uses a per-user folder:
+
+| System  | Location                                    |
+| ------- | ------------------------------------------- |
+| Windows | `%APPDATA%\FocusOS`                         |
+| macOS   | `~/Library/Application Support/FocusOS`    |
+| Linux   | `$XDG_DATA_HOME/focusos` (default `~/.local/share/focusos`) |
+
+Set `FOCUSOS_DATA_DIR` to use another folder (a portable install, or a scratch profile for testing).
+
+The folder holds `focusos.db`, daily snapshots in `backups/` (the last 14 days are kept), journal attachments
+and saved code output, and `logs/focusos.log`.
+
+## Logging
+
+Messages go to the console and to `logs/focusos.log` in the data folder (1 MB per file, 3 files kept).
+Set `FOCUSOS_LOG_LEVEL=DEBUG` for more detail, for example when reporting a bug:
+
+```bash
+FOCUSOS_LOG_LEVEL=DEBUG python main.py          # Windows (PowerShell): $env:FOCUSOS_LOG_LEVEL="DEBUG"
+```
+
+## Development
+
+```bash
+pip install -r requirements-dev.txt
+ruff check .
+pytest
+```
+
+The same two commands run on every push and pull request (see `.github/workflows/ci.yml`).
+
+`requirements.txt` lists only what the app needs at run time. `win10toast` (Windows notifications) is installed
+on Windows only.
 
 ## Distribution
-To create a standalone executable for Windows, run:
-`flet build windows`
+
+To build a standalone Windows app:
+
+```bash
+pip install flet-cli==0.85.3
+flet build windows
+```
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+See [LICENSE](LICENSE).

@@ -105,7 +105,7 @@ def build_editor_page(
         try:
             save_label.update()
         except Exception:
-            pass
+            log.debug("_mark_dirty: save_label.update() failed", exc_info=True)
 
     def _save(e=None) -> None:
         save_entry(st["entry"])
@@ -118,7 +118,7 @@ def build_editor_page(
         try:
             save_label.update()
         except Exception:
-            pass
+            log.debug("_save: save_label.update() failed", exc_info=True)
 
     def _switch_mode(edit: bool) -> None:
         st["edit_mode"]  = edit
@@ -126,7 +126,7 @@ def build_editor_page(
         try:
             mode_label.update()
         except Exception:
-            pass
+            log.debug("_switch_mode: mode_label.update() failed", exc_info=True)
         _rebuild_body()
 
     # Inject back-references into st so toolbar.py can call them via st keys.
@@ -260,7 +260,7 @@ def build_editor_page(
         try:
             body_col.update()
         except Exception:
-            pass
+            log.debug("_rebuild_body: body_col.update() failed", exc_info=True)
 
         # ── Rebuild the outer layout if the outline panel is toggled ──────────
         def _scroll_to_block(idx: int) -> None:
@@ -277,7 +277,7 @@ def build_editor_page(
         try:
             _layout_row.update()
         except Exception:
-            pass
+            log.debug("_rebuild_body: _layout_row.update() failed", exc_info=True)
 
     # Inject _rebuild now that the function is defined.
     st["_rebuild"] = _rebuild_body
@@ -288,7 +288,7 @@ def build_editor_page(
         try:
             page.update()
         except Exception:
-            pass
+            log.debug("_snack: page.update() failed", exc_info=True)
 
     # ── Export entry as Markdown ──────────────────────────────────────────────
     def _export_entry(e=None) -> None:

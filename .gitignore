@@ -1,7 +1,28 @@
+# Python
 __pycache__/
 *.pyc
-data.json
 .venv/
+venv/
 .env
-data.json.migrated
 .pytest_cache/
+.ruff_cache/
+build/
+dist/
+
+# FocusOS keeps its data in the per-user data folder; if a copy ever ends up
+# in the project folder (FOCUSOS_DATA_DIR=. or an old checkout), never commit it.
+data.json
+data.json.bak
+data.json.migrated
+focusos.db
+focusos.db-*
+backups/
+logs/
+journal_outputs/
+journal_attachments/
+
+# Files older versions wrote next to the source / into assets/
+/assets/journal/
+/modules/journal/code_settings.json
+/modules/journal/journal_categories.json
+/matplotlib_test_output.png

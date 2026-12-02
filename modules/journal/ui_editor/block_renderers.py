@@ -11,11 +11,10 @@ import flet as ft
 
 from ..data import add_block_to_entry, remove_block, move_block_up, move_block_down
 from .constants import (
-    BG_CARD2, ACCENT, BORDER, TEXT_DIM,
+    ACCENT, TEXT_DIM,
     BLOCK_ICONS, BLOCK_LABELS, BLOCK_TYPES,
 )
 from .view       import _render_block_view          # noqa: F401  (re-exported)
-from .utils      import _open_file_externally, _open_python_path_dialog, _get_settings_label
 from .edit_text  import _render_text_edit
 from .edit_code  import _render_code_edit
 from .edit_attachment import _render_attachment_edit
