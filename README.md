@@ -7,12 +7,17 @@ locally in a SQLite database; there is no account and no network access.
 ## Features
 
 - **Dashboard**: focus time, streaks, badges, task and spending summaries, and charts by day, week and month.
-- **Pomodoro**: wall-clock timer with focus and break sprints, per-task time logging and optional ambient sound.
-- **Tasks**: Eisenhower matrix (four quadrants) with due dates, completion tracking and a "Focus on this" shortcut.
-- **Expenses**: categories, monthly budget, filters by period and category, trend and pie charts.
-- **Journal**: block-based entries (text, code, attachments) with categories, moods, search, and a code runner
-  for Python, Bash and other languages.
-- **Settings**: glass themes and wallpapers, goals, currency, backup and restore.
+- **Pomodoro**: wall-clock timer with focus and break sprints, per-task time logging, a distraction log
+  (press D), session history with your notes, and optional ambient sound.
+- **Tasks**: Eisenhower matrix (four quadrants) with due dates, repeating tasks, a Today view, undo after
+  deleting, and a "Focus on this" shortcut.
+- **Expenses**: categories, monthly and per-category budgets with alerts at 80% and 100%, filters by period
+  and category, trend and pie charts, undo after deleting.
+- **Journal**: block-based entries (text, Markdown, code, attachments) with templates, categories, moods,
+  search, an "On this day" look-back, and a code runner for Python, Bash and other languages.
+- **Command palette** (Ctrl+K): jump anywhere and search everything you have written.
+- **Settings**: glass themes and wallpapers, goals and budget, currency, notifications, backup and restore
+  (JSON, database or a .zip that includes journal files), a week/month review export, example data.
 
 ## Requirements
 
@@ -43,7 +48,7 @@ FocusOS never writes its data into the project folder. It uses a per-user folder
 Set `FOCUSOS_DATA_DIR` to use another folder (a portable install, or a scratch profile for testing).
 
 The folder holds `focusos.db`, daily snapshots in `backups/` (the last 14 days are kept), journal attachments
-and saved code output, and `logs/focusos.log`.
+and saved code output, and `logs/focusos.log`. Settings > Backup & Restore can export all of it as one .zip.
 
 ## Logging
 

@@ -47,8 +47,9 @@ from typing import Callable
 
 from .data import (
     delete_entry, search_entries, get_display_title, get_preview_text,
-    load_categories, mood_emoji, mood_word, mood_color,
+    load_categories, load_all_entries, mood_emoji, mood_word, mood_color,
 )
+from .templates import entries_on_this_day, template_choices
 
 log = logging.getLogger("focusos.journal")
 
@@ -67,7 +68,7 @@ _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
 def build_folder_page(
     page: ft.Page,
     on_open_entry: Callable[[str, bool], None],   # (entry_id, edit_mode)
-    on_new_entry:  Callable[[], None],
+    on_new_entry:  Callable[..., None],            # (template_key: str | None = None)
 ) -> ft.Control:
     """
     Returns the folder list view.
@@ -76,8 +77,8 @@ def build_folder_page(
     ----------
     on_open_entry : callable(entry_id: str, edit_mode: bool)
         Called when user clicks a card (edit_mode=False) or the edit icon (True).
-    on_new_entry : callable()
-        Called when user clicks "+ New Entry".
+    on_new_entry : callable(template: str | None = None)
+        Called when user clicks "+ New Entry" (no argument) or picks a template.
     """
 
     # ── State ─────────────────────────────────────────────────────────────────
@@ -641,6 +642,37 @@ def build_folder_page(
         on_click=lambda e: on_new_entry(),
     )
 
+    # Start from a template: the same New Entry, with a title and prompts filled in.
+    template_menu = ft.PopupMenuButton(
+        icon=ft.Icons.ARROW_DROP_DOWN_ROUNDED,
+        tooltip="Start from a template",
+        items=[
+            ft.PopupMenuItem(content=label, on_click=lambda e, key=key: on_new_entry(key))
+            for key, label in template_choices() if key != "blank"
+        ],
+    )
+
+    # "On this day": entries written on today's date in earlier years.
+    def _on_this_day_card() -> ft.Control:
+        found = entries_on_this_day(load_all_entries())
+        if not found:
+            return ft.Container(height=0)
+        rows = [
+            ft.TextButton(
+                f"{e['date'][:4]}  ·  {e.get('title') or 'Untitled'}",
+                on_click=lambda ev, entry_id=e["id"]: on_open_entry(entry_id, False),
+            )
+            for e in found[:4]
+        ]
+        return ft.Container(
+            content=ft.Column(
+                [ft.Text("On this day", size=12, weight=ft.FontWeight.W_600, color=ACCENT), *rows],
+                spacing=0,
+            ),
+            bgcolor="rgba(255,255,255,0.04)", border_radius=10,
+            padding=ft.Padding(12, 8, 12, 8), margin=ft.Margin(0, 0, 0, 8),
+        )
+
     # ── Build and return layout ───────────────────────────────────────────────
     _refresh_chips()
     _refresh_month_bar()
@@ -651,7 +683,7 @@ def build_folder_page(
             ft.Text("📓  Journal", size=22, weight=ft.FontWeight.W_700, color=ACCENT),
             result_count,
         ], spacing=2),
-        new_entry_btn,
+        ft.Row([new_entry_btn, template_menu], spacing=0),
     ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
        vertical_alignment=ft.CrossAxisAlignment.START)
 
@@ -677,6 +709,7 @@ def build_folder_page(
         ft.Container(height=6),
         category_chips_row,
         ft.Container(height=8),
+        _on_this_day_card(),
         ft.Column(
             [cards_column],
             expand=True,

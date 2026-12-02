@@ -174,7 +174,9 @@ def build_dashboard(page: ft.Page):
         except Exception:
             log.debug("repaint_dashboard_ui: streak_badge.update() failed", exc_info=True)
 
-        quote_lbl.value = f'"{get_quote_for_today(streak)}"'
+        show_quote = bool(dm.get_settings().get("show_dashboard_quote", True))
+        quote_lbl.visible = show_quote
+        quote_lbl.value = f'"{get_quote_for_today(streak)}"' if show_quote else ""
         try: quote_lbl.update()
         except Exception:
             log.debug("repaint_dashboard_ui: quote_lbl.update() failed", exc_info=True)

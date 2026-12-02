@@ -10,6 +10,8 @@ _render_block_view(block, page, st) -> ft.Control
 from __future__ import annotations
 import os
 
+import re
+
 import flet as ft
 from ...flet_compat import copy_to_clipboard, show_snackbar
 
@@ -93,6 +95,14 @@ def _view_text(content: str, st: dict) -> ft.Control:
     spans = _make_search_spans(content, search_query)
     if spans:
         text_widget = ft.Text(spans=spans, selectable=True)
+    elif _has_block_markdown(content):
+        # Headings, lists, quotes, tables and fences need a real Markdown
+        # renderer; the span parser only handles inline bold/italic/code.
+        text_widget = ft.Markdown(
+            content,
+            selectable=True,
+            extension_set=ft.MarkdownExtensionSet.GITHUB_WEB,
+        )
     else:
         text_widget = ft.Text(
             spans=_parse_markdown_spans(content, base_size=14),
@@ -114,6 +124,14 @@ def _view_text(content: str, st: dict) -> ft.Control:
         ], spacing=4),
         padding=ft.Padding(0, 4, 0, 4),
     )
+
+
+_BLOCK_MARKDOWN = re.compile(r"^(#{1,6}\s|[-*+]\s|>\s?|\d+[.)]\s|```|\|.+\|)", re.MULTILINE)
+
+
+def _has_block_markdown(content: str) -> bool:
+    """True if the text has headings, list items, quotes, code fences or table rows."""
+    return bool(_BLOCK_MARKDOWN.search(content or ""))
 
 
 # ── Code ──────────────────────────────────────────────────────────────────────

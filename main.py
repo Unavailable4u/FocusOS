@@ -1,5 +1,6 @@
 import flet as ft
 import asyncio
+from datetime import datetime
 import logging
 import sys
 import os
@@ -15,12 +16,14 @@ from modules import color_palette
 from modules import shortcuts
 from modules.page_cache import PageCache
 from modules.flet_compat import show_snackbar
-from modules.tasks import build_tasks
+from modules.tasks import build_tasks, check_overdue_tasks_and_notify
 from modules.expenses import build_expenses
-from modules.expenses.engine import load_expense_data
 from modules.dashboard import build_dashboard
 from modules.journal import build_journal, flush_unsaved as flush_journal
 from modules.settings import build_settings
+from modules.command_palette import PaletteAction, show_command_palette
+from modules.pomodoro.history_dialog import show_history_dialog
+from modules.search import Hit
 from modules.glass_theme import (
     SIDEBAR,
     apply_saved_theme,
@@ -177,6 +180,17 @@ def main(page: ft.Page):
                 fn()
             return
 
+        # Bare D on the Pomodoro page logs a distraction (same guard as Space).
+        if key.upper() == "D" and not ctrl and not shift and not alt:
+            if _pomodoro_toggle.get("fn") is not None and shortcuts.spacebar_allowed(page):
+                pomodoro_controller.get_controller().log_distraction()
+            return
+
+        # Ctrl+K → command palette
+        if ctrl and not shift and not alt and key.upper() == "K":
+            open_command_palette()
+            return
+
         if not ctrl or shift or alt:
             return
 
@@ -228,52 +242,68 @@ def main(page: ft.Page):
     )
 
     # ── Global search ─────────────────────────────────────────────────────────
-    global_search_feedback = ft.Text("", size=10, color=DANGER, visible=False)
+    def open_hit(hit: Hit) -> None:
+        """Take the user to the record a search hit points at."""
+        _leave_page()
+        if hit.kind == "task":
+            page_cache.drop(2)          # a filtered view is not the page to reuse
+            sidebar_rail.selected_index = 2
+            content_area.content = build_tasks(page, initial_query=hit.title,
+                                               on_focus_task=switch_to_pomodoro_with_task)
+        elif hit.kind == "expense":
+            page_cache.drop(3)
+            sidebar_rail.selected_index = 3
+            content_area.content = build_expenses(page, initial_query=hit.title)
+        else:
+            index = 4 if hit.kind == "journal" else 1
+            sidebar_rail.selected_index = index
+            sidebar_rail.update()
+            _navigate_to(index)
+            if hit.kind == "note":
+                show_history_dialog(page)
+            return
+        content_area.update()
+        sidebar_rail.update()
+        page.update()
+
+    def go_to(index: int):
+        def run() -> None:
+            sidebar_rail.selected_index = index
+            sidebar_rail.update()
+            _navigate_to(index)
+        return run
+
+    def palette_actions() -> list[PaletteAction]:
+        pages = [("Dashboard", ft.Icons.DASHBOARD_ROUNDED), ("Pomodoro", ft.Icons.TIMER_ROUNDED),
+                 ("Tasks", ft.Icons.CHECKLIST_ROUNDED), ("Expenses", ft.Icons.PAYMENTS_ROUNDED),
+                 ("Journal", ft.Icons.BOOK_ROUNDED), ("Settings", ft.Icons.SETTINGS_ROUNDED)]
+        actions = [PaletteAction(f"Go to {name}", go_to(i), icon, f"Ctrl+{i + 1}")
+                   for i, (name, icon) in enumerate(pages)]
+
+        def start_or_pause() -> None:
+            pomodoro_controller.get_controller().toggle()
+            go_to(1)()
+
+        actions += [
+            PaletteAction("Start or pause the timer", start_or_pause, ft.Icons.PLAY_ARROW_ROUNDED, "Space"),
+            PaletteAction("Log a distraction", pomodoro_controller.get_controller().log_distraction,
+                          ft.Icons.NOTIFICATIONS_PAUSED_ROUNDED, "D"),
+            PaletteAction("Show session history", lambda: show_history_dialog(page), ft.Icons.HISTORY_ROUNDED),
+        ]
+        return actions
+
+    def open_command_palette(initial_query: str = "") -> None:
+        show_command_palette(page, palette_actions(), open_hit, initial_query)
 
     def global_search_submit(e):
         query = (global_search_field.value or "").strip()
-        global_search_feedback.visible = False
-        if not query:
-            return
-        needle = query.lower()
-
-        try:
-            tasks_data  = dm.load_data()
-            task_titles = [t.get("title", "") for t in tasks_data.get("tasks", [])]
-        except Exception:
-            task_titles = []
-
-        if any(needle in title.lower() for title in task_titles):
-            _leave_page()
-            page_cache.drop(2)          # a filtered view is not the page to reuse
-            sidebar_rail.selected_index = 2
-            content_area.content = build_tasks(page, initial_query=query, on_focus_task=switch_to_pomodoro_with_task)
-            content_area.update()
-            page.update()
-            return
-
-        try:
-            expense_data   = load_expense_data()
-            expense_titles = [exp.get("title", "")
-                              for exp in expense_data.get("expenses", [])]
-        except Exception:
-            expense_titles = []
-
-        if any(needle in title.lower() for title in expense_titles):
-            _leave_page()
-            page_cache.drop(3)
-            sidebar_rail.selected_index = 3
-            content_area.content = build_expenses(page, initial_query=query)
-            content_area.update()
-            page.update()
-            return
-
-        global_search_feedback.value   = "No matches found."
-        global_search_feedback.visible = True
-        page.update()
+        if query:
+            global_search_field.value = ""
+            global_search_field.update()
+            open_command_palette(query)
 
     global_search_field = ft.TextField(
-        hint_text="",
+        hint_text="Search (Ctrl+K)",
         hint_style=ft.TextStyle(color="rgba(255,255,255,0.25)", size=10),
         border_color=BORDER,
         prefix_icon=ft.Icons.TRAVEL_EXPLORE_ROUNDED,
@@ -284,7 +314,7 @@ def main(page: ft.Page):
     shortcuts.track_focus(global_search_field)
 
     sidebar_search = ft.Container(
-        content=ft.Column([global_search_field, global_search_feedback], spacing=2),
+        content=ft.Column([global_search_field], spacing=2),
         padding=ft.Padding(8, 10, 8, 6),
     )
 
@@ -438,10 +468,21 @@ def main(page: ft.Page):
             try:
                 show_recovery_notice_if_any()
             except Exception:
-                traceback.print_exc()
+                log.exception("Recovery notice check failed")
 
     page.run_task(_poll_recovery_notice)
     # ── End mini-timer overlay ────────────────────────────────────────────────
+
+    # ── Overdue reminder (once a day, at launch) ──────────────────────────────
+    def _remind_about_overdue_tasks() -> None:
+        today = datetime.now().strftime("%Y-%m-%d")
+        if dm.get_settings().get("last_overdue_reminder") == today:
+            return
+        count = check_overdue_tasks_and_notify()
+        if count:
+            dm.save_settings({"last_overdue_reminder": today})
+            show_snackbar(page, f"{count} task{'s are' if count != 1 else ' is'} overdue. "
+                                "Open Tasks and choose Today to see what needs attention.", duration=6000)
 
     # ── Post-mount startup ────────────────────────────────────────────────────
     def _launch():
@@ -454,6 +495,7 @@ def main(page: ft.Page):
         """
         # Load the dashboard into the now-mounted content_area.
         # _navigate_to(0) handles: build → mount → paint, in that order.
+        _remind_about_overdue_tasks()       # before the first page, so its cache stays fresh
         _navigate_to(0)
 
         # Restore a previously-chosen wallpaper, if one was saved
@@ -466,6 +508,7 @@ def main(page: ft.Page):
                    else getattr(settings, "background_image_path", None))
         if bg_path:
             update_background_wallpaper(bg_path)
+
 
     # Show the onboarding wizard on first launch; calls _launch when done.
     # On subsequent launches it is a no-op and calls _launch immediately.

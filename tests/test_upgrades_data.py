@@ -458,3 +458,35 @@ def test_sprints_without_distractions_keep_the_old_record_shape():
     clock.now += 61
     timer.tick()
     assert "distractions" not in saved[-1]
+
+
+# ── overdue reminder and the Pomodoro notification ───────────────────────────
+
+def test_overdue_check_counts_open_late_tasks_and_notifies_once(monkeypatch):
+    from modules import notify, tasks
+    sent = []
+    monkeypatch.setattr(notify, "notify", lambda title, message, **kw: sent.append((title, message)))
+    assert tasks.check_overdue_tasks_and_notify() == 0 and sent == []
+
+    dm.add_task("Late one", 1, due_date="2020-01-01")
+    dm.add_task("Not yet", 1, due_date="2099-01-01")
+    done = dm.add_task("Late but done", 1, due_date="2020-01-01")
+    dm.toggle_task_completion(done["id"])
+    assert tasks.check_overdue_tasks_and_notify() == 1
+    assert sent == [("Overdue tasks", '"Late one" is overdue.')]
+
+    dm.add_task("Late two", 1, due_date="2020-02-02")
+    assert tasks.check_overdue_tasks_and_notify() == 2 and "2 tasks are overdue" in sent[-1][1]
+
+
+def test_pomodoro_notifications_go_through_the_settings_switches(monkeypatch):
+    from modules import notify
+    from modules.pomodoro import controller
+    shown, played = [], []
+    monkeypatch.setattr(notify, "_show_toast", lambda *a: shown.append(a) or True)
+    monkeypatch.setattr(notify, "_play_chime", lambda: played.append(1) or True)
+    controller._notify("Focus sprint complete!", "Nice work")
+    assert len(shown) == 1 and len(played) == 1
+    dm.save_settings({"notify_desktop": False, "notify_sound": False})
+    controller._notify("Focus sprint complete!", "Nice work")
+    assert len(shown) == 1 and len(played) == 1

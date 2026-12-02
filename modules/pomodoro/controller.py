@@ -18,12 +18,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-import os
 from typing import Callable, Optional
 
 import flet as ft
 
 import data_manager as dm
+from modules import notify
 from modules.flet_compat import show_snackbar
 
 from .engine import (
@@ -41,28 +41,12 @@ log = logging.getLogger("focusos.pomodoro")
 
 TICK_SECONDS = 0.25     # how often the display catches up; timing does not depend on it
 
-# ── Native desktop notifications (Windows only) ──────────────────────────────
-_toaster = None
-if os.name == "nt":
-    try:
-        from win10toast import ToastNotifier
-        _toaster = ToastNotifier()
-    except ImportError:
-        _toaster = None
-
-
 def _notify(title: str, message: str, duration: int = 5) -> None:
     """
-    Fires a native Windows toast notification. No-op on any other platform,
-    and a failure is logged so it can never interrupt the timer flow.
-    threaded=True is required to avoid blocking the event loop.
+    Desktop notification plus the chime, each only if its switch in Settings is
+    on (see modules.notify). A failure is logged and never interrupts the timer.
     """
-    if _toaster is None:
-        return
-    try:
-        _toaster.show_toast(title, message, duration=duration, threaded=True)
-    except Exception:  # noqa: BLE001
-        log.debug("Notification failed", exc_info=True)
+    notify.notify(title, message, duration=duration, sound=True)
 
 
 def _default_durations() -> Durations:
@@ -138,6 +122,15 @@ class PomodoroController:
         if self.view is not None:
             self.view.show_durations()
         self.refresh()
+
+    def log_distraction(self) -> None:
+        """Note that the user got distracted during this sprint (the D key / button)."""
+        count = self.timer.note_distraction()
+        if count:
+            show_snackbar(self.page, f"Distraction noted ({count} this sprint). Back to it.", duration=1500)
+        else:
+            show_snackbar(self.page, "Start a focus sprint first; distractions are logged while it runs.",
+                          duration=2000)
 
     def skip_break(self) -> None:
         self._handle(self.timer.skip_break(), skipped=True)

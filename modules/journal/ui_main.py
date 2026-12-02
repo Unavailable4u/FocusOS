@@ -67,7 +67,7 @@ def build_journal(page: ft.Page) -> ft.Control:
         except Exception:
             log.debug("_show_entry: nav_stack.update() failed", exc_info=True)
 
-    def _new_entry():
+    def _new_entry(template: str | None = None):
         """
         Create a blank entry and open the editor in edit mode.
 
@@ -82,7 +82,7 @@ def build_journal(page: ft.Page) -> ft.Control:
         If the user goes back without making any changes, nothing is written to
         disk and the entry count stays the same.
         """
-        entry = build_new_entry()
+        entry = build_new_entry(template=template)
         # Do NOT call save_entry(entry) here.
         editor_page = build_editor_page(
             page=page,

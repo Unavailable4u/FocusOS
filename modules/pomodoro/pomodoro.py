@@ -24,6 +24,7 @@ from modules.theme import ACCENT, DANGER_STRONG, SURFACE
 from modules.flet_compat import close_dialog, show_dialog, show_snackbar
 from .clock_face import generate_precision_radial_clock
 from .controller import find_task_id, get_controller
+from .history_dialog import show_history_dialog
 from .engine import DEFAULT_TASK, FOCUS, LONG_BREAK, Durations
 
 log = logging.getLogger("focusos")
@@ -411,6 +412,17 @@ def build_pomodoro(page: ft.Page):
     reset_btn = ft.IconButton(icon=ft.Icons.REPLAY_ROUNDED, icon_color="#FFFFFF", icon_size=24, tooltip="Reset Session Pool", on_click=reset_timer)
     skip_break_btn = ft.FilledButton("Skip Break (Resume Work)", icon=ft.Icons.SKIP_NEXT_ROUNDED, style=ft.ButtonStyle(bgcolor=ACCENT, color=SURFACE), visible=False, on_click=skip_break_clicked)
 
+    distract_btn = ft.OutlinedButton(
+        "Distracted (D)", icon=ft.Icons.NOTIFICATIONS_PAUSED_ROUNDED,
+        tooltip="Log an interruption during this sprint without stopping the timer. Shortcut: D",
+        on_click=lambda e: controller.log_distraction(),
+    )
+    history_btn = ft.OutlinedButton(
+        "History", icon=ft.Icons.HISTORY_ROUNDED,
+        tooltip="Your latest sprints and the notes you wrote after them",
+        on_click=lambda e: show_history_dialog(page),
+    )
+
     db_tasks = data_now.get("tasks", [])
     task_options = [ft.dropdown.Option(DEFAULT_TASK)] + [ft.dropdown.Option(t["title"]) for t in db_tasks if not t["completed"]]
 
@@ -651,6 +663,7 @@ def build_pomodoro(page: ft.Page):
         ft.Column([
             ft.Text("Timer Configuration Engine", size=16, weight=ft.FontWeight.W_600, color=ACCENT),
             task_dropdown,
+            ft.Row([distract_btn, history_btn], spacing=8),
             sound_row,
             ft.Container(
                 content=ft.Row(list(duration_inputs.values()), spacing=6, alignment=ft.MainAxisAlignment.CENTER),
