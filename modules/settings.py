@@ -22,6 +22,7 @@ from .glass_theme import (
 )
 from .theme import ACCENT, DANGER, SURFACE, border_all
 from .pomodoro.controller import forget_logged_focus
+from . import notify, review, sample_data
 
 log = logging.getLogger("focusos")
 
@@ -565,6 +566,27 @@ def _build_backup_restore_section(page: ft.Page) -> ft.Container:
             allowed_extensions=["json"],
         )
 
+    def _on_zip_result(dest_path: str | None) -> None:
+        if not dest_path:
+            return
+        if not dest_path.lower().endswith(".zip"):
+            dest_path += ".zip"
+        try:
+            count = dm.export_zip(dest_path)
+            _set_status(f"Exported {count} files (data, journal attachments and saved code output) "
+                        f"to {dest_path}", ok=True)
+        except OSError as exc:
+            _set_status(f"Export failed: {exc}", ok=False)
+
+    def on_zip_click(e) -> None:
+        suggested = f"focusos_export_{datetime.now().strftime('%Y-%m-%d')}.zip"
+        pick_save_path(
+            page,
+            on_result=_on_zip_result,
+            suggested_name=suggested,
+            allowed_extensions=["zip"],
+        )
+
     def _do_restore(src_path: str) -> None:
         ok, reason = dm.restore_data(src_path)
         if ok:
@@ -616,7 +638,7 @@ def _build_backup_restore_section(page: ft.Page) -> ft.Container:
         pick_open_file(
             page,
             on_result=_on_restore_result,
-            allowed_extensions=["json", "db"],
+            allowed_extensions=["json", "zip", "db"],
         )
 
     return ft.Container(
@@ -624,9 +646,10 @@ def _build_backup_restore_section(page: ft.Page) -> ft.Container:
             [
                 ft.Text("Backup & Restore", size=16, weight=ft.FontWeight.W_600),
                 ft.Text(
-                    "Save a copy of your data as a JSON file, or replace your data "
-                    "with a previously saved backup (a .json file, or a database "
-                    "from the backups folder). FocusOS also keeps a daily backup of "
+                    "Save a copy of your data as a JSON file, or export everything "
+                    "(your data plus journal attachments and saved code output) as one "
+                    ".zip. Restore replaces your data with a backup (a .json or .zip "
+                    "file, or a database from the backups folder). FocusOS also keeps a daily backup of "
                     f"the last {dm.SNAPSHOT_KEEP} days and restores it automatically "
                     "if the database is ever damaged.",
                     size=13,
@@ -654,12 +677,110 @@ def _build_backup_restore_section(page: ft.Page) -> ft.Container:
                             on_click=on_backup_click,
                         ),
                         ft.ElevatedButton(
+                            "Export everything (.zip)",
+                            icon=ft.Icons.FOLDER_ZIP_ROUNDED,
+                            on_click=on_zip_click,
+                        ),
+                        ft.ElevatedButton(
                             "Restore Data",
                             icon=ft.Icons.UPLOAD_ROUNDED,
                             on_click=on_restore_click,
                         ),
                     ],
                     spacing=12,
+                    wrap=True,
+                ),
+                status_text,
+            ],
+            spacing=10,
+        ),
+        bgcolor=SURFACE,
+        border_radius=12,
+        padding=20,
+    )
+
+
+# ── Reports and sample data ───────────────────────────────────────────────────
+
+def _build_reports_section(page: ft.Page) -> ft.Container:
+    status_text = ft.Text("", size=13, color="green400")
+
+    def _set_status(msg: str, ok: bool = True) -> None:
+        status_text.value = msg
+        status_text.color = "green400" if ok else "red400"
+        try:
+            status_text.update()
+        except RuntimeError:        # not on screen (yet)
+            log.debug("reports status not mounted", exc_info=True)
+
+    def on_period_select(e) -> None:
+        _set_status("")             # the old message belonged to the previous choice
+
+    period_dropdown = ft.Dropdown(
+        label="Period",
+        value="this_week",
+        width=170,
+        options=[ft.dropdown.Option(key, label) for key, label in review.PERIODS.items()],
+        on_select=on_period_select,
+    )
+
+    def _on_review_path(path: str | None) -> None:
+        if not path:
+            return
+        if not path.lower().endswith(".md"):
+            path += ".md"
+        try:
+            review.export_review(period_dropdown.value or "this_week", path)
+            _set_status(f"Review saved to {path}", ok=True)
+        except OSError as exc:
+            _set_status(f"Could not save the review: {exc}", ok=False)
+
+    def on_review_click(e) -> None:
+        key = period_dropdown.value or "this_week"
+        start, _ = review.period_bounds(key)
+        pick_save_path(
+            page,
+            on_result=_on_review_path,
+            suggested_name=f"focusos_review_{start.isoformat()}.md",
+            allowed_extensions=["md"],
+        )
+
+    def on_load_sample(e) -> None:
+        added = sample_data.load_sample_data()
+        _set_status(f"Added {added} example records. Remove them any time with the button next to this one."
+                    if added else "The example data is already there.", ok=True)
+
+    def on_remove_sample(e) -> None:
+        removed = sample_data.remove_sample_data()
+        _set_status(f"Removed {removed} example records. Your own data was not touched."
+                    if removed else "There is no example data to remove.", ok=True)
+
+    return ft.Container(
+        content=ft.Column(
+            [
+                ft.Text("Reports & example data", size=16, weight=ft.FontWeight.W_600),
+                ft.Text(
+                    "Save a written review of a week or a month (focus time, finished tasks, "
+                    "spending, journal) as a Markdown file. Or fill the app with a small "
+                    "example profile to see how it looks; removing it never touches your own records.",
+                    size=13, color="grey600",
+                ),
+                ft.Row(
+                    [
+                        period_dropdown,
+                        ft.ElevatedButton("Export review", icon=ft.Icons.ARTICLE_ROUNDED,
+                                          on_click=on_review_click),
+                    ],
+                    spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                ft.Row(
+                    [
+                        ft.OutlinedButton("Load example data", icon=ft.Icons.AUTO_AWESOME_ROUNDED,
+                                          on_click=on_load_sample),
+                        ft.OutlinedButton("Remove example data", icon=ft.Icons.CLEANING_SERVICES_ROUNDED,
+                                          on_click=on_remove_sample),
+                    ],
+                    spacing=12, wrap=True,
                 ),
                 status_text,
             ],
@@ -726,13 +847,35 @@ def build_settings(page: ft.Page):
 
     goals = dm.get_goals()
 
+    def _field_error(field: ft.TextField, message: str | None) -> None:
+        field.error_text = message
+        try:
+            field.update()
+        except RuntimeError:        # not on screen (yet)
+            log.debug("goal field not mounted", exc_info=True)
+
     def save_daily_goal(e):
         raw = (goal_field.value or "").strip()
         try:
             minutes = int(raw) if raw else 120
         except ValueError:
+            _field_error(goal_field, "Whole minutes, for example 120")
             return
+        if not 1 <= minutes <= 1440:
+            _field_error(goal_field, "Between 1 and 1440 minutes")
+            return
+        _field_error(goal_field, None)
         dm.save_goals({"daily_focus_minutes": minutes})
+
+    def save_monthly_budget(e):
+        raw = (budget_field.value or "").strip()
+        try:
+            amount = dm.parse_amount(raw) if raw and raw not in ("0", "0.0", "0.00") else 0
+        except ValueError as exc:
+            _field_error(budget_field, str(exc))
+            return
+        _field_error(budget_field, None)
+        dm.save_goals({"monthly_expense_budget": amount})
 
     goal_field = ft.TextField(
         label="Daily focus goal (minutes)",
@@ -741,6 +884,17 @@ def build_settings(page: ft.Page):
         keyboard_type=ft.KeyboardType.NUMBER,
         on_change=save_daily_goal,
         on_blur=save_daily_goal,
+    )
+
+    current_budget = goals.get("monthly_expense_budget") or 0
+    budget_field = ft.TextField(
+        label="Monthly budget",
+        hint_text="0 = none",
+        value=dm.format_amount(current_budget) if current_budget else "",
+        width=200,
+        keyboard_type=ft.KeyboardType.NUMBER,
+        on_submit=save_monthly_budget,
+        on_blur=save_monthly_budget,
     )
 
     goals_section = ft.Container(
@@ -754,6 +908,14 @@ def build_settings(page: ft.Page):
                     color="grey600",
                 ),
                 goal_field,
+                ft.Text(
+                    "Monthly spending budget. FocusOS warns you when an expense takes you "
+                    "past 80% and past 100% of it. Leave it empty or 0 for no overall budget "
+                    "(per-category budgets are set on the Expenses page).",
+                    size=13,
+                    color="grey600",
+                ),
+                budget_field,
             ],
             spacing=8,
         ),
@@ -776,6 +938,11 @@ def build_settings(page: ft.Page):
         inactive_thumb_color="rgba(255,255,255,0.4)",
         on_change=lambda e: dm.save_settings({"notify_sound": e.control.value}),
     )
+    def send_test_notification(e):
+        notify.notify("FocusOS", "Notifications are working.", sound=True)
+        show_snackbar(page, "Test sent. Nothing appeared? Check the two switches above "
+                            "and your system's notification settings.", duration=5000)
+
     notifications_section = ft.Container(
         content=ft.Column([
             ft.Text("Notifications", size=16, weight=ft.FontWeight.W_600),
@@ -789,6 +956,10 @@ def build_settings(page: ft.Page):
                 ft.Text("Sound alerts (Pomodoro break/end)", size=13, expand=True),
                 notif_sound_switch,
             ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+            ft.Row([
+                ft.OutlinedButton("Send a test", icon=ft.Icons.NOTIFICATIONS_ACTIVE_ROUNDED,
+                                  on_click=send_test_notification),
+            ]),
         ], spacing=10),
         bgcolor=SURFACE, border_radius=12, padding=20,
     )
@@ -983,30 +1154,7 @@ def build_settings(page: ft.Page):
         spacing=4,
     )
 
-    placeholder_section = ft.Container(
-        content=ft.Column(
-            [
-                ft.Icon(ft.Icons.CONSTRUCTION_ROUNDED, size=32, color="grey600"),
-                ft.Text(
-                    "More settings coming",
-                    size=16,
-                    weight=ft.FontWeight.W_600,
-                    color="grey400",
-                ),
-                ft.Text(
-                    "This section is under construction. Check back soon.",
-                    size=13,
-                    color="grey600",
-                ),
-            ],
-            spacing=8,
-            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-        ),
-        bgcolor=SURFACE,
-        border_radius=12,
-        padding=30,
-        alignment=ft.Alignment(0, 0),
-    )
+    reports_section = _build_reports_section(page)
 
     return ft.ListView(
         controls=[
@@ -1021,8 +1169,8 @@ def build_settings(page: ft.Page):
             wallpaper_section,
             backup_restore_section,
             color_overrides_section,
+            reports_section,
             data_section,
-            placeholder_section,
         ],
         spacing=20,
         expand=True,

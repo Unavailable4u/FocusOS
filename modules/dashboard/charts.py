@@ -645,8 +645,8 @@ def build_monthly_budget_chart() -> ft.Container:
         o_ratio = month_spend / monthly_budget if monthly_budget > 0 else 0
         o_color = _bar_color(o_ratio)
         o_pct   = int(o_ratio * 100)
-        o_status = (f"{currency_symbol}{int(month_spend):,} / "
-                    f"{currency_symbol}{int(monthly_budget):,}  ({o_pct}%)"
+        o_status = (f"{dm.format_money(month_spend, currency_symbol)} / "
+                    f"{dm.format_money(monthly_budget, currency_symbol)}  ({o_pct}%)"
                     + ("  ⚠ OVER BUDGET" if month_spend > monthly_budget else ""))
         rows.append(ft.Container(
             content=ft.Column([
@@ -688,7 +688,7 @@ def build_monthly_budget_chart() -> ft.Container:
         pct    = int(ratio * 100)          # real %, may exceed 100
 
         status_text = (
-            f"{currency_symbol}{int(spent):,} / {currency_symbol}{int(budget):,}"
+            f"{dm.format_money(spent, currency_symbol)} / {dm.format_money(budget, currency_symbol)}"
             f"  ({pct}%)"
             + ("  ⚠ OVER BUDGET" if spent > budget else "")
         )

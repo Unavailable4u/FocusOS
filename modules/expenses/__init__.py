@@ -6,7 +6,8 @@ import data_manager as dm
 from .engine import load_expense_data, save_expense_data, get_filter_banner_string, get_filtered_expenses
 from modules.color_palette import get_expense_color
 from modules.file_dialogs import pick_save_path   # ← P4-T3
-from modules.flet_compat import show_snackbar
+from modules.flet_compat import show_snackbar, show_undo_snackbar
+from modules import notify
 from modules.date_picker import pick_date
 
 log = logging.getLogger("focusos.expenses")
@@ -148,6 +149,7 @@ def build_expenses(page: ft.Page, initial_query: str = None):
             saved_date_str = datetime.now().strftime("%Y-%m-%d")
             expense_date_input.value = saved_date_str
 
+        levels_before = dm.budget_levels()
         if editing_id is None:
             dm.add_expense(title, amt, category_dropdown.value, date=saved_date_str)
         else:
@@ -166,6 +168,12 @@ def build_expenses(page: ft.Page, initial_query: str = None):
         expense_amount.error_text = None
         selected_anchor_date = datetime.strptime(saved_date_str, "%Y-%m-%d").date()
         refresh_expense_view()
+
+        # Tell the user when this expense took a budget past 80% or 100%.
+        alerts = dm.budget_alerts(levels_before, dm.budget_levels(), dm.get_currency_symbol())
+        if alerts:
+            show_snackbar(page, " ".join(alerts), bgcolor="#7A3E00", duration=6000)
+            notify.notify("Budget alert", alerts[0])
 
     # ── BUDGET HELPERS ────────────────────────────────────────────────────────
     # NOTE: per-category budgets live in goals["category_budgets"] — this is
@@ -237,7 +245,7 @@ def build_expenses(page: ft.Page, initial_query: str = None):
             color  = _budget_bar_color(spent / budget if budget > 0 else 0)
             pct    = int((spent / budget) * 100) if budget > 0 else 0
 
-            status_text = (f"{currency_symbol}{int(spent)} / {currency_symbol}{int(budget)}  ({pct}%)"
+            status_text = (f"{dm.format_money(spent, currency_symbol)} / {dm.format_money(budget, currency_symbol)}  ({pct}%)"
                            + (" ⚠ OVER BUDGET" if spent > budget else ""))
 
             rows.append(ft.Container(
@@ -305,7 +313,7 @@ def build_expenses(page: ft.Page, initial_query: str = None):
                 items.append(ft.Row([
                     ft.Container(width=10, height=10,
                                  bgcolor=get_expense_color(cat), border_radius=2),
-                    ft.Text(f"{cat} ({currency_symbol}{int(total)})", size=11, color="#E0E0E0"),
+                    ft.Text(f"{cat} ({dm.format_money(total, currency_symbol)})", size=11, color="#E0E0E0"),
                 ], spacing=4))
         return ft.Row(controls=items, alignment=ft.MainAxisAlignment.CENTER,
                       spacing=10, wrap=True)
@@ -323,7 +331,7 @@ def build_expenses(page: ft.Page, initial_query: str = None):
             content=ft.Row([
                 ft.Icon(ft.Icons.RECEIPT_LONG_ROUNDED, color="#66FCF1", size=18),
                 ft.Text(
-                    f"Total Expenses: {currency_symbol}{int(grand_total)}  "
+                    f"Total Expenses: {dm.format_money(grand_total, currency_symbol)}  "
                     f"({entry_count} {'entry' if entry_count == 1 else 'entries'})",
                     size=14, weight=ft.FontWeight.BOLD, color="#66FCF1",
                 ),
@@ -362,13 +370,22 @@ def build_expenses(page: ft.Page, initial_query: str = None):
                         page.update()
                     return handle
 
-                def make_delete_handler(expense_id=item.get("id")):
+                def make_delete_handler(expense_id=item.get("id"), label=item.get("title", "")):
                     def handle(e):
                         nonlocal editing_id
-                        dm.delete_expense(expense_id)
+                        removed = dm.remove_expense(expense_id)
+                        if removed is None:
+                            return
+                        record, position = removed
                         if editing_id == expense_id:
                             editing_id = None
                         refresh_expense_view()
+
+                        def undo():
+                            if dm.restore_expense(record, position):
+                                refresh_expense_view()
+
+                        show_undo_snackbar(page, f'Deleted "{label}"', undo)
                     return handle
 
                 item_rows.append(ft.Row([
@@ -377,7 +394,7 @@ def build_expenses(page: ft.Page, initial_query: str = None):
                         ft.Text(f"{item.get('title')}", size=14, color="#E0E0E0"),
                     ], spacing=4),
                     ft.Row([
-                        ft.Text(f"{currency_symbol}{int(item.get('amount'))}", size=14,
+                        ft.Text(f"{dm.format_money(item.get('amount'), currency_symbol)}", size=14,
                                 weight=ft.FontWeight.W_500, color="#66FCF1"),
                         ft.IconButton(ft.Icons.EDIT_OUTLINED, icon_size=16,
                                       icon_color="#45A29E", on_click=make_edit_handler()),
@@ -395,7 +412,7 @@ def build_expenses(page: ft.Page, initial_query: str = None):
                             ft.Text(category, size=15, weight=ft.FontWeight.BOLD,
                                     color=get_expense_color(category)),
                         ]),
-                        ft.Text(f"Subtotal: {currency_symbol}{int(block_subtotal)}", size=13,
+                        ft.Text(f"Subtotal: {dm.format_money(block_subtotal, currency_symbol)}", size=13,
                                 weight=ft.FontWeight.W_600, color="#FFFFFF"),
                     ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
                     ft.Divider(height=5, color="#1F2833"),
@@ -456,7 +473,7 @@ def build_expenses(page: ft.Page, initial_query: str = None):
                     width=32, height=total_bar_h,
                     bgcolor=bar_color_override,
                     border_radius=ft.BorderRadius(3, 3, 0, 0),
-                    tooltip=f"Daily Average: {currency_symbol}{int(total_amt)}",
+                    tooltip=f"Daily Average: {dm.format_money(total_amt, currency_symbol)}",
                 ))
             else:
                 sorted_cats = sorted(cats_today.items(), key=lambda x: x[0].lower())
@@ -469,14 +486,14 @@ def build_expenses(page: ft.Page, initial_query: str = None):
                             bgcolor=get_expense_color(cat_name),
                             border_radius=(ft.BorderRadius(3, 3, 0, 0)
                                           if cat_name == last_cat else 0),
-                            tooltip=f"{cat_name}: {currency_symbol}{int(cat_amt)}",
+                            tooltip=f"{cat_name}: {dm.format_money(cat_amt, currency_symbol)}",
                         ))
 
             transparent_h = MAX_BAR_H - total_bar_h
             return ft.Column([
                 ft.Container(width=32, height=transparent_h, bgcolor="transparent"),
                 ft.Container(
-                    content=ft.Text(f"{currency_symbol}{int(total_amt)}", size=8, color="#FFFFFF",
+                    content=ft.Text(dm.format_money(round(total_amt), currency_symbol), size=8, color="#FFFFFF",
                                     weight=ft.FontWeight.BOLD,
                                     text_align=ft.TextAlign.CENTER),
                     width=36, alignment=ft.alignment.Alignment(0, 0),
@@ -612,7 +629,7 @@ def build_expenses(page: ft.Page, initial_query: str = None):
                                                                selected_anchor_date)
 
         total_spent       = sum(item[1].get("amount", 0.0) for item in filtered_items)
-        total_badge.value = f"Selected Total: {currency_symbol}{int(total_spent)}"
+        total_badge.value = f"Selected Total: {dm.format_money(total_spent, currency_symbol)}"
 
         legend_container.content      = build_legend_row(filtered_items, cats, currency_symbol)
         ledger_container.content      = build_itemized_ledger(filtered_items, cats, currency_symbol)

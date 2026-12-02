@@ -10,45 +10,27 @@ except ModuleNotFoundError:
     sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     import data_manager as dm
 
+from modules import notify, task_rules
 from modules.glass_theme import create_glass_card
 from modules.file_dialogs import pick_save_path   # ← P4-T2
-from modules.flet_compat import show_snackbar
+from modules.flet_compat import show_snackbar, show_undo_snackbar
 from modules.date_picker import pick_date
 
 log = logging.getLogger("focusos")
 
-# ── Native desktop notifications (Windows only) ──────────────────────────────
-_toaster = None
-if os.name == "nt":
-    try:
-        from win10toast import ToastNotifier
-        _toaster = ToastNotifier()
-    except ImportError:
-        _toaster = None
-
-
-def _notify(title: str, message: str, duration: int = 5) -> None:
-    if _toaster is None:
-        return
-    try:
-        _toaster.show_toast(title, message, duration=duration, threaded=True)
-    except Exception:
-        log.warning("_notify: _toaster.show_toast() failed", exc_info=True)
-
 
 def check_overdue_tasks_and_notify() -> int:
+    """
+    Tells the user (desktop notification, if enabled in Settings) how many open
+    tasks are past their due date. Returns that number; 0 means nothing was shown.
+    """
     try:
-        data = dm.load_data()
-        tasks = data.get("tasks", [])
-    except Exception:
+        tasks = dm.load_data().get("tasks", [])
+    except Exception:  # noqa: BLE001
+        log.warning("Could not read the tasks for the overdue check", exc_info=True)
         return 0
 
-    today_str = datetime.now().strftime("%Y-%m-%d")
-    overdue = [
-        t for t in tasks
-        if not t.get("completed") and t.get("due_date") and t["due_date"] < today_str
-    ]
-
+    overdue = [t for t in tasks if isinstance(t, dict) and task_rules.is_overdue(t)]
     if not overdue:
         return 0
 
@@ -57,8 +39,7 @@ def check_overdue_tasks_and_notify() -> int:
         message = f'"{overdue[0].get("title", "Untitled Task")}" is overdue.'
     else:
         message = f"{count} tasks are overdue. Check your priority matrix."
-
-    _notify("Overdue Tasks ⚠", message)
+    notify.notify("Overdue tasks", message)
     return count
 
 
@@ -66,6 +47,8 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
     editing_task_id = -1
     expanded_comments = {}
     search_query = (initial_query or "").strip().lower()
+    view_mode = "all"                                   # "all" or "today"
+    compact_list = bool(dm.get_settings().get("compact_task_view", False))
 
     QUADRANT_CONFIGS = {
         1: {"label": "Urgent & Important", "color": "#FF4B4B"},
@@ -114,30 +97,25 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
 
     def add_task_clicked(e):
         nonlocal editing_task_id
-        if not task_input.value:
+        title = (task_input.value or "").strip()
+        if not title:
+            task_input.error_text = "Give the task a title"
+            page.update()
             return
-        
-        title = task_input.value
+        task_input.error_text = None
+
         quadrant = int(quadrant_dropdown.value if quadrant_dropdown.value else 1)
         comment_text = comment_input.value.strip() if comment_input.value else ""
         due_date_text = due_date_display.value.strip() if due_date_display.value else ""
         due_date_value = due_date_text if due_date_text else None
-        
+        repeat_value = repeat_dropdown.value if repeat_dropdown.value in task_rules.REPEAT_RULES else ""
+
         if editing_task_id == -1:
             dm.add_task(title, quadrant, due_date=due_date_value,
-                        comment=comment_text or None)
+                        comment=comment_text or None, repeat=repeat_value)
         else:
-            data = dm.load_data()
-            tasks = data.get("tasks", [])
-            for task in tasks:
-                if task.get("id") == editing_task_id:
-                    task["title"] = title
-                    task["quadrant"] = quadrant
-                    task["comment"] = comment_text
-                    task["due_date"] = due_date_value
-                    break
-            dm.save_data(data)
-            
+            dm.update_task(editing_task_id, title=title, quadrant=quadrant, comment=comment_text,
+                           due_date=due_date_value or "", repeat=repeat_value)
             editing_task_id = -1
             submit_btn.content = "Add to Matrix"
             submit_btn.icon = ft.Icons.ADD_ROUNDED
@@ -145,6 +123,7 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
         task_input.value = ""
         comment_input.value = ""
         due_date_display.value = ""
+        repeat_dropdown.value = "none"
         refresh_matrix_boards(is_initial_load=False)
 
     def make_task_tile(task, config, compact_view=False):
@@ -167,26 +146,42 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
                 status_label = "Not Started"
             if due_date_str:
                 status_label = f"{status_label} • Due {due_date_str}" if status_label else f"Due {due_date_str}"
+            if task.get("repeat") in task_rules.REPEAT_RULES:
+                status_label = f"{status_label} • ↻ {task_rules.REPEAT_LABELS[task['repeat']].lower()}"
 
-        def make_edit_handler(t_id=task_id, title=task_title, quad=task.get("quadrant", 1), comm=task.get("comment", ""), due=task.get("due_date", "")):
+        def make_edit_handler(t_id=task_id, title=task_title, quad=task.get("quadrant", 1), comm=task.get("comment", ""), due=task.get("due_date", ""), rep=task.get("repeat")):
             def handle(e):
                 nonlocal editing_task_id
                 editing_task_id = t_id
                 task_input.value = title
+                task_input.error_text = None
                 quadrant_dropdown.value = str(quad)
                 comment_input.value = comm
                 due_date_display.value = due if due else ""
+                repeat_dropdown.value = rep if rep in task_rules.REPEAT_RULES else "none"
                 submit_btn.content = "Save Modifications"
                 submit_btn.icon = ft.Icons.EDIT_ROUNDED
                 page.update()
             return handle
 
-        def make_delete_handler(t_id=task_id):
+        def make_delete_handler(t_id=task_id, label=task_title):
             def handle(e):
-                data_del = dm.load_data()
-                data_del["tasks"] = [t for t in data_del.get("tasks", []) if t.get("id") != t_id]
-                dm.save_data(data_del)
+                nonlocal editing_task_id
+                removed = dm.remove_task(t_id)
+                if removed is None:
+                    return
+                record, position = removed
+                if editing_task_id == t_id:
+                    editing_task_id = -1
+                    submit_btn.content = "Add to Matrix"
+                    submit_btn.icon = ft.Icons.ADD_ROUNDED
                 refresh_matrix_boards(is_initial_load=False)
+
+                def undo():
+                    if dm.restore_task(record, position):
+                        refresh_matrix_boards(is_initial_load=False)
+
+                show_undo_snackbar(page, f'Deleted "{label}"', undo)
             return handle
 
         def make_toggle_handler(t_id=task_id):
@@ -271,13 +266,19 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
         
         return ft.Column([core_item_row, ft.Divider(height=1, color="rgba(255,255,255,0.03)")], spacing=0)
 
-    def build_priority_block(quad_num, config):
-        data = dm.load_data()
-        tasks = data.get("tasks", [])
-        quad_tasks = [t for t in tasks if t.get("quadrant") == quad_num]
+    def visible_tasks():
+        """The tasks the page shows: all of them, narrowed by the search box and the Today view."""
+        tasks = [t for t in dm.load_data().get("tasks", []) if isinstance(t, dict)]
+        if view_mode == "today":
+            wanted = {id(t) for t in task_rules.today_tasks(tasks, dm.get_focus_minutes_by_task())}
+            tasks = [t for t in tasks if id(t) in wanted]
         if search_query:
-            quad_tasks = [t for t in quad_tasks if search_query in t.get("title", "").lower()]
-        
+            tasks = [t for t in tasks if search_query in t.get("title", "").lower()]
+        return tasks
+
+    def build_priority_block(quad_num, config):
+        quad_tasks = [t for t in visible_tasks() if t.get("quadrant") == quad_num]
+
         if not quad_tasks:
             return ft.Container()
 
@@ -285,7 +286,7 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
         item_rows = []
         for task in quad_tasks:
             total_minutes += get_task_invested_time(task.get("title", ""))
-            item_rows.append(make_task_tile(task, config, compact_view=False))
+            item_rows.append(make_task_tile(task, config, compact_view=compact_list))
 
         readable_time = format_total_time(total_minutes)
 
@@ -304,11 +305,8 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
         return create_glass_card(content, theme_name=None)
 
     def build_compact_status_block(title_text, filter_type, accent_color):
-        data = dm.load_data()
-        tasks = data.get("tasks", [])
-        if search_query:
-            tasks = [t for t in tasks if search_query in t.get("title", "").lower()]
-        
+        tasks = visible_tasks()
+
         filtered_items = []
         total_minutes = 0
         
@@ -353,7 +351,9 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
                 left_blocks.append(block)
         
         if not left_blocks:
-            left_pane.content = ft.Container(content=ft.Text("No active records inside priority matrix.", color="grey500", italic=True), alignment=ft.alignment.Alignment(0,0))
+            empty_text = ("Nothing is due or in progress today." if view_mode == "today"
+                          else "No active records inside priority matrix.")
+            left_pane.content = ft.Container(content=ft.Text(empty_text, color="grey500", italic=True), alignment=ft.alignment.Alignment(0,0))
         else:
             left_pane.content = ft.Column(controls=left_blocks, spacing=12, scroll=ft.ScrollMode.ADAPTIVE)
 
@@ -392,6 +392,28 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
             ft.dropdown.Option("1", "Q1: Urgent & Important"), ft.dropdown.Option("2", "Q2: Important, Not Urgent"),
             ft.dropdown.Option("3", "Q3: Urgent, Not Important"), ft.dropdown.Option("4", "Q4: Backlog / Eliminate"),
         ], width=240
+    )
+
+    def view_changed(e):
+        nonlocal view_mode
+        selected = list(e.control.selected or ["all"])
+        view_mode = selected[0] if selected else "all"
+        refresh_matrix_boards(is_initial_load=False)
+
+    view_toggle = ft.SegmentedButton(
+        segments=[ft.Segment(value="all", label="All tasks"), ft.Segment(value="today", label="Today")],
+        selected=["all"],
+        allow_empty_selection=False,
+        on_change=view_changed,
+    )
+
+    repeat_dropdown = ft.Dropdown(
+        label="Repeat", label_style=ft.TextStyle(color="#45A29E"), border_color="#243142", value="none",
+        options=[ft.dropdown.Option("none", "Does not repeat")]
+                + [ft.dropdown.Option(k, v) for k, v in task_rules.REPEAT_LABELS.items()],
+        width=170,
+        on_select=lambda e: None,
+        tooltip="A repeating task creates its next copy when you finish it",
     )
 
     def _set_due_date(day):
@@ -439,7 +461,9 @@ def build_tasks(page: ft.Page, initial_query: str = None, on_focus_task=None):
             ft.Text("Itemized Matrix Priority Ledger Summary", size=22, weight=ft.FontWeight.W_600, color="#45A29E"),
             ft.Row([search_field, export_btn], spacing=10),
         ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
-        ft.Row([task_input, comment_input, quadrant_dropdown, due_date_picker_row, submit_btn], spacing=10),
+        ft.Row([task_input, comment_input, submit_btn], spacing=10),
+        ft.Row([quadrant_dropdown, due_date_picker_row, repeat_dropdown, ft.Container(expand=True), view_toggle],
+               spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
         ft.Divider(height=15, color="#243142"),
         dual_view_matrix
     ], expand=True)

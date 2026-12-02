@@ -9,6 +9,7 @@ written against.
     page.open(dlg) / page.close(dlg)   show_dialog(page, dlg) / close_dialog(page, dlg)
     page.open(ft.SnackBar(...))        show_snackbar(page, "message", ...)
     page.set_clipboard(text)           copy_to_clipboard(page, text)
+    (new)                              show_undo_snackbar(page, "Deleted", on_undo)
     control.scroll_to(key=...)         scroll_to_key(control, key)
 
 Why helpers instead of calling Flet directly everywhere: every one of these
@@ -66,6 +67,33 @@ def show_snackbar(
             content=ft.Text(message, color=color),
             bgcolor=bgcolor,
             duration=duration,
+        )
+    )
+
+
+def show_undo_snackbar(page: ft.Page, message: str, on_undo, *, duration: int = 6000) -> None:
+    """
+    A toast with an Undo button. *on_undo* runs when it is pressed (at most
+    once); the toast closes itself either way.
+    """
+    state = {"used": False}
+
+    def _undo(e) -> None:
+        if state["used"]:
+            return
+        state["used"] = True
+        try:
+            on_undo()
+        except Exception:  # noqa: BLE001 - never crash the UI over an undo
+            log.exception("Undo failed")
+
+    page.show_dialog(
+        ft.SnackBar(
+            content=ft.Text(message, color="#FFFFFF"),
+            bgcolor=_SNACK_BG,
+            duration=duration,
+            action="Undo",
+            on_action=_undo,
         )
     )
 

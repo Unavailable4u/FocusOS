@@ -1,5 +1,6 @@
 import flet as ft
 from datetime import datetime, timedelta
+import data_manager as dm
 from modules.color_palette import get_task_color, get_expense_color
 
 # ---------------------------------------------------------------------------
@@ -85,7 +86,7 @@ def _build_avg_expense_bar(avg_amt: float, max_val: float, currency_symbol: str 
     avg_bar_height = max(6, int((avg_amt / max(max_val, 1)) * GRAPH_H))
     transparent_h = GRAPH_H - avg_bar_height
 
-    avg_label = f"{currency_symbol}{int(avg_amt)}"
+    avg_label = dm.format_money(round(avg_amt), currency_symbol)
 
     avg_bar = ft.Container(
         width=22,
@@ -330,7 +331,7 @@ def build_expense_trend_graph(current_interval, target_dates, raw_expenses_list,
                             height=segment_height,
                             bgcolor=segment_color,
                             border_radius=2,
-                            tooltip=f"{cat_name}: {currency_symbol}{int(cat_amt)}",
+                            tooltip=f"{cat_name}: {dm.format_money(cat_amt, currency_symbol)}",
                         )
                     )
             transparent_space_height = max(0, 135 - actual_segments_height)
@@ -352,7 +353,7 @@ def build_expense_trend_graph(current_interval, target_dates, raw_expenses_list,
 
         if total_amt > 0:
             value_label = ft.Text(
-                f"{currency_symbol}{int(total_amt)}",
+                dm.format_money(round(total_amt), currency_symbol),
                 size=7,
                 color="#B0BEC5",
                 weight=ft.FontWeight.BOLD,
