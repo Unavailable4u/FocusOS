@@ -123,6 +123,7 @@ class _Session:
         self.planned = planned
         self.segments: list[tuple[float, float]] = []   # (wall start, seconds)
         self.saved_minutes = 0
+        self.distractions: list[str] = []               # wall-clock time of each interruption
 
 
 def _iso(timestamp: float) -> str:
@@ -292,6 +293,24 @@ class PomodoroTimer:
                 self._save("in_progress")
         return None
 
+    def note_distraction(self) -> int:
+        """
+        Log that the user got distracted during the focus sprint in progress.
+        Returns how many distractions this sprint has now, or 0 if no sprint
+        is running (a paused or break phase does not count).
+        """
+        session = self._session
+        if session is None or not self.running:
+            return 0
+        session.distractions.append(_iso(self._wall()))
+        if session.segments or self._open_segment():
+            self._save("in_progress")
+        return len(session.distractions)
+
+    @property
+    def distraction_count(self) -> int:
+        return len(self._session.distractions) if self._session is not None else 0
+
     def forget_logged(self) -> None:
         """
         Drop the history of the sprint in progress (the user cleared the focus
@@ -336,7 +355,7 @@ class PomodoroTimer:
         if session is None or not segments:
             return None
         last_start, last_seconds = segments[-1]
-        return {
+        record = {
             "id": session.id,
             "task": session.task,
             "task_id": session.task_id,
@@ -347,6 +366,9 @@ class PomodoroTimer:
             "end": _iso(last_start + last_seconds),
             "segments": [{"start": _iso(a), "seconds": round(s, 3)} for a, s in segments],
         }
+        if session.distractions:
+            record["distractions"] = list(session.distractions)
+        return record
 
     def _save(self, status: str) -> None:
         record = self._record(status)

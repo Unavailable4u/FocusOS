@@ -335,15 +335,21 @@ def delete_entry(entry_id: str) -> bool:
         return False
 
 
-def build_new_entry(date_str: str | None = None) -> dict:
-    """Return a blank new-format entry (not yet saved)."""
+def build_new_entry(date_str: str | None = None, template: str | None = None) -> dict:
+    """
+    Return a new-format entry (not yet saved). *template* is a key of
+    templates.TEMPLATES ("daily", "gratitude", "weekly"); the default is a
+    blank entry with one empty text block.
+    """
+    from .templates import template_content
+    title, sections = template_content(template)
     return {
         "id":          _new_id(),
-        "title":       "",
+        "title":       title,
         "date":        date_str or datetime.now().strftime("%Y-%m-%d"),
         "mood":        3,
         "categories":  [],
-        "blocks":      [_make_text_block("")],
+        "blocks":      [_make_text_block(text) for text in sections] or [_make_text_block("")],
         "attachments": [],
         "created_at":  _now_iso(),
         "updated_at":  _now_iso(),

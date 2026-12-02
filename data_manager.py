@@ -80,6 +80,7 @@ import json
 import logging
 import math
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -87,9 +88,11 @@ import tempfile
 import threading
 import time
 import uuid
+import zipfile
 from datetime import datetime, timedelta
 
 import db_store
+from modules import task_rules
 
 log = logging.getLogger("focusos.data")
 
@@ -1023,9 +1026,33 @@ def format_amount(amount) -> str:
         return ""
 
 
+def format_money(amount, symbol: str = "") -> str:
+    """
+    Amount for display: thousands separators, and cents only when there are
+    some. 1234 -> '1,234', 12.5 -> '12.50', so 12.75 is never shown as 12.
+    """
+    try:
+        value = round(float(amount), 2)
+    except (TypeError, ValueError):
+        value = 0.0
+    if not math.isfinite(value):
+        value = 0.0
+    text = f"{abs(value):,.0f}" if value == int(value) else f"{abs(value):,.2f}"
+    return f"{'-' if value < 0 else ''}{symbol}{text}"
+
+
 # ── Task helpers ──────────────────────────────────────────────────────────────
 
-def add_task(title, quadrant, due_date=None, comment=None):
+def add_task(title, quadrant, due_date=None, comment=None, repeat=None):
+    """
+    Adds a task and returns it. *title* is stripped; a blank title raises
+    ValueError (message fit for the user). *repeat* is "daily", "weekly" or
+    "monthly" (anything else means the task does not repeat): finishing the
+    task creates the next copy, see toggle_task_completion().
+    """
+    title = str(title or "").strip()
+    if not title:
+        raise ValueError("Give the task a title.")
     data = load_data()
     new_task = {
         "id": _new_id(),
@@ -1036,6 +1063,9 @@ def add_task(title, quadrant, due_date=None, comment=None):
     }
     if comment:
         new_task["comment"] = comment
+    rule = task_rules.normalize_repeat(repeat)
+    if rule:
+        new_task["repeat"] = rule
     data["tasks"].append(new_task)
     save_data(data)
     return new_task
@@ -1048,6 +1078,12 @@ def toggle_task_completion(task_id):
     Done tasks get "completed_at" (local time, ISO 8601, seconds); reopening a
     task removes it. The dashboard uses it to count tasks per day, week and
     month.
+
+    A repeating task ("repeat" is daily, weekly or monthly) creates its next
+    copy the first time it is finished: same title, quadrant, comment and
+    rule, open, due on the next date (see task_rules.next_due). The finished
+    task is marked "next_id", so finishing it again after reopening it does
+    not create a second copy.
     """
     data = load_data()
     for task in data["tasks"]:
@@ -1055,11 +1091,88 @@ def toggle_task_completion(task_id):
             task["completed"] = not task.get("completed", False)
             if task["completed"]:
                 task["completed_at"] = datetime.now().isoformat(timespec="seconds")
+                _spawn_next_repeat(data, task)
             else:
                 task.pop("completed_at", None)
             save_data(data)
             return True
     return False
+
+
+def _spawn_next_repeat(data: dict, task: dict) -> None:
+    rule = task_rules.normalize_repeat(task.get("repeat"))
+    if rule is None or task.get("next_id"):
+        return
+    follower = {
+        "id": _new_id(),
+        "title": task.get("title", ""),
+        "quadrant": task.get("quadrant", 1),
+        "completed": False,
+        "due_date": task_rules.next_due(task.get("due_date"), rule),
+        "repeat": rule,
+    }
+    if task.get("comment"):
+        follower["comment"] = task["comment"]
+    data["tasks"].append(follower)
+    task["next_id"] = follower["id"]
+
+
+def update_task(task_id, title=None, quadrant=None, comment=None, due_date=None, repeat=None) -> bool:
+    """
+    Edits a task by id. Only the arguments that are not None change; pass ""
+    for *comment*, *due_date* or *repeat* to clear it. Returns False if there
+    is no such task. A blank *title* raises ValueError.
+    """
+    if title is not None:
+        title = str(title).strip()
+        if not title:
+            raise ValueError("Give the task a title.")
+    data = load_data()
+    for task in data["tasks"]:
+        if task.get("id") != task_id:
+            continue
+        if title is not None:
+            task["title"] = title
+        if quadrant is not None:
+            task["quadrant"] = int(quadrant)
+        if comment is not None:
+            task["comment"] = comment
+        if due_date is not None:
+            task["due_date"] = due_date or None
+        if repeat is not None:
+            rule = task_rules.normalize_repeat(repeat)
+            if rule:
+                task["repeat"] = rule
+            else:
+                task.pop("repeat", None)
+        save_data(data)
+        return True
+    return False
+
+
+def remove_task(task_id):
+    """
+    Deletes a task and returns (record, position) so restore_task() can put it
+    back exactly where it was (the Undo button). None if there is no such task.
+    """
+    data = load_data()
+    for index, task in enumerate(data["tasks"]):
+        if task.get("id") == task_id:
+            del data["tasks"][index]
+            save_data(data)
+            return task, index
+    return None
+
+
+def restore_task(record: dict, position: int | None = None) -> bool:
+    """Puts back a task removed by remove_task(). False if its id is already in use."""
+    data = load_data()
+    if any(t.get("id") == record.get("id") for t in data["tasks"]):
+        return False
+    index = len(data["tasks"]) if position is None else max(0, min(int(position), len(data["tasks"])))
+    data["tasks"].insert(index, record)
+    save_data(data)
+    return True
 
 
 # ── Expense helpers ───────────────────────────────────────────────────────────
@@ -1114,6 +1227,32 @@ def delete_expense(expense_id) -> bool:
     if len(remaining) == len(expenses):
         return False
     data["expenses"] = remaining
+    save_data(data)
+    return True
+
+
+def remove_expense(expense_id):
+    """
+    Like delete_expense(), but returns (record, position) so restore_expense()
+    can undo it. None if there is no such expense.
+    """
+    data = load_data()
+    for index, expense in enumerate(data.get("expenses", [])):
+        if expense.get("id") == expense_id:
+            del data["expenses"][index]
+            save_data(data)
+            return expense, index
+    return None
+
+
+def restore_expense(record: dict, position: int | None = None) -> bool:
+    """Puts back an expense removed by remove_expense(). False if its id is in use."""
+    data = load_data()
+    expenses = data.setdefault("expenses", [])
+    if any(e.get("id") == record.get("id") for e in expenses):
+        return False
+    index = len(expenses) if position is None else max(0, min(int(position), len(expenses)))
+    expenses.insert(index, record)
     save_data(data)
     return True
 
@@ -1330,6 +1469,34 @@ def get_focus_sessions(date_str: str | None = None) -> list:
     return sorted(sessions, key=lambda s: s.get("start", ""), reverse=True)
 
 
+def get_session_history(limit: int = 50) -> list:
+    """
+    The latest focus sprints, newest first, each with the notes written after
+    it and the distractions logged during it:
+    {id, task, start, date, minutes, status, distractions, notes: [str]}.
+    """
+    data = load_data()
+    notes: dict = {}
+    for note in data.get("pomodoro_notes", []):
+        if isinstance(note, dict) and note.get("session_id") and note.get("note"):
+            notes.setdefault(note["session_id"], []).append(str(note["note"]))
+    history = []
+    for session in get_focus_sessions()[:max(0, int(limit))]:
+        start = str(session.get("start", ""))
+        seconds = session.get("focus_seconds", 0)
+        history.append({
+            "id": session.get("id"),
+            "task": session.get("task", ""),
+            "start": start,
+            "date": start[:10],
+            "minutes": round(seconds / 60) if isinstance(seconds, (int, float)) else 0,
+            "status": session.get("status", ""),
+            "distractions": len(session.get("distractions", []) or []),
+            "notes": notes.get(session.get("id"), []),
+        })
+    return history
+
+
 def get_focus_minutes_by_task() -> dict:
     """
     {task title: total focused minutes, all time}, from hourly_task_distribution.
@@ -1511,8 +1678,8 @@ _KEY_TYPES = {
 
 def validate_backup(src_path: str) -> tuple[bool, str]:
     """
-    Checks that *src_path* is a readable FocusOS backup: a JSON file, or a
-    FocusOS database (focusos.db or one of its snapshots).
+    Checks that *src_path* is a readable FocusOS backup: a JSON file, a
+    FocusOS database (focusos.db or one of its snapshots), or an export_zip() file.
 
     Returns
     -------
@@ -1520,7 +1687,12 @@ def validate_backup(src_path: str) -> tuple[bool, str]:
     (False, reason_string)  – file is invalid, with a human-readable reason
     """
     try:
-        if db_store.is_sqlite_file(src_path):
+        if zipfile.is_zipfile(src_path):
+            with zipfile.ZipFile(src_path) as archive:
+                if ZIP_DATA_NAME not in archive.namelist():
+                    return False, f"This zip has no {ZIP_DATA_NAME}; it is not a FocusOS export."
+                data = json.loads(archive.read(ZIP_DATA_NAME).decode("utf-8"))
+        elif db_store.is_sqlite_file(src_path):
             try:
                 data = db_store.read_file(src_path)
             except db_store.DatabaseTooNew as exc:
@@ -1534,6 +1706,8 @@ def validate_backup(src_path: str) -> tuple[bool, str]:
                 data = json.load(f)
     except FileNotFoundError:
         return False, "File not found."
+    except zipfile.BadZipFile:
+        return False, "File is not a valid zip."
     except (json.JSONDecodeError, ValueError):
         return False, "File is not valid JSON."
     except OSError as exc:
@@ -1563,6 +1737,9 @@ def restore_data(src_path: str) -> tuple[bool, str]:
     (True, "")              – restore succeeded
     (False, reason_string)  – validation or write failed
     """
+    if zipfile.is_zipfile(src_path):
+        return restore_zip(src_path)
+
     ok, reason = validate_backup(src_path)
     if not ok:
         return False, reason
@@ -1581,6 +1758,134 @@ def restore_data(src_path: str) -> tuple[bool, str]:
     # in case the restored backup pre-dates the goals-based budget system.
     _migrate_legacy_budgets()
 
+    return True, ""
+
+
+# ── Zip export (everything, including journal files) ──────────────────────────
+
+ZIP_DATA_NAME = "focusos-data.json"
+_ZIP_FOLDERS = ("journal_attachments", "journal_outputs")
+_ZIP_README = (
+    "FocusOS export\n"
+    "==============\n"
+    "focusos-data.json   all your data (the same format as the Backup button)\n"
+    "journal_attachments files attached to journal entries\n"
+    "journal_outputs     saved output of journal code blocks\n\n"
+    "To restore: Settings > Backup & Restore > Restore, and pick this .zip file.\n"
+)
+
+
+def export_zip(dest_path: str) -> int:
+    """
+    Writes one .zip with all the data (focusos-data.json) and the journal's
+    attachments and saved code output, so a backup no longer loses the files.
+    Returns the number of files in it. The zip is built under a temporary name
+    and moved into place, so a failure never leaves a half-written file.
+    Raises OSError on any I/O failure.
+    """
+    folder = os.path.dirname(os.path.abspath(dest_path)) or "."
+    fd, temp_path = tempfile.mkstemp(prefix=".focusos-export-", suffix=".tmp", dir=folder)
+    os.close(fd)
+    count = 0
+    try:
+        with _lock, zipfile.ZipFile(temp_path, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(ZIP_DATA_NAME, json.dumps(load_data(), ensure_ascii=False, indent=1))
+            archive.writestr("README.txt", _ZIP_README)
+            count = 2
+            root = get_data_dir()
+            for name in _ZIP_FOLDERS:
+                base = os.path.join(root, name)
+                for current, _dirs, files in os.walk(base):
+                    for file_name in sorted(files):
+                        full = os.path.join(current, file_name)
+                        archive.write(full, os.path.relpath(full, root).replace(os.sep, "/"))
+                        count += 1
+        _retry(os.replace, temp_path, dest_path)
+    except BaseException:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        raise
+    return count
+
+
+def _remap_attachment_paths(data: dict, new_root: str) -> None:
+    """Point attachment paths that lie in a journal_attachments folder at *new_root*."""
+    def remap(path):
+        if not isinstance(path, str):
+            return path
+        parts = path.replace("\\", "/").split("/")
+        if "journal_attachments" not in parts:
+            return path
+        tail = parts[parts.index("journal_attachments") + 1:]
+        return os.path.join(new_root, *tail) if tail else path
+
+    for entry in data.get("journal", []):
+        if not isinstance(entry, dict):
+            continue
+        if isinstance(entry.get("attachments"), list):
+            entry["attachments"] = [remap(p) for p in entry["attachments"]]
+        for block in entry.get("blocks", []) or []:
+            if isinstance(block, dict) and block.get("type") == "attachment":
+                block["content"] = remap(block.get("content"))
+
+
+def _safe_zip_member(name: str) -> str | None:
+    """The member's path inside the data folder, or None if it must not be extracted."""
+    parts = name.replace("\\", "/").split("/")
+    if (len(parts) < 2 or parts[0] not in _ZIP_FOLDERS or name.endswith("/")
+            or any(part in ("", ".", "..") or ":" in part for part in parts)):
+        return None
+    return os.path.join(*parts)
+
+
+def restore_zip(src_path: str) -> tuple[bool, str]:
+    """
+    Restores an export_zip() file: the data, then the journal files that are
+    not already in the data folder (an existing file is never overwritten).
+    Attachment paths are pointed at this computer's data folder, so a zip made
+    on another machine works. Returns (True, "") or (False, reason).
+    """
+    try:
+        with zipfile.ZipFile(src_path) as archive:
+            if ZIP_DATA_NAME not in archive.namelist():
+                return False, f"This zip has no {ZIP_DATA_NAME}; it is not a FocusOS export."
+            fd, temp_json = tempfile.mkstemp(prefix=".focusos-restore-", suffix=".json")
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(archive.read(ZIP_DATA_NAME))
+            try:
+                ok, reason = validate_backup(temp_json)
+                if not ok:
+                    return False, reason
+                with open(temp_json, "r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+                _remap_attachment_paths(data, os.path.join(get_data_dir(), "journal_attachments"))
+                with open(temp_json, "w", encoding="utf-8") as handle:
+                    json.dump(data, handle, ensure_ascii=False)
+                ok, reason = restore_data(temp_json)
+            finally:
+                try:
+                    os.remove(temp_json)
+                except OSError:
+                    pass
+            if not ok:
+                return False, reason
+            root = get_data_dir()
+            for member in archive.namelist():
+                target = _safe_zip_member(member)
+                if target is None:
+                    continue
+                destination = os.path.join(root, target)
+                if os.path.exists(destination):
+                    continue
+                os.makedirs(os.path.dirname(destination), exist_ok=True)
+                with archive.open(member) as source, open(destination, "wb") as out:
+                    shutil.copyfileobj(source, out)
+    except zipfile.BadZipFile:
+        return False, "File is not a valid zip."
+    except (OSError, ValueError, KeyError) as exc:
+        return False, f"Could not restore: {exc}"
     return True, ""
 
 
@@ -1685,6 +1990,71 @@ def get_category_budget(category: str) -> float:
     or 0 if no budget has been set for it.
     """
     return get_goals().get("category_budgets", {}).get(category, 0)
+
+
+# ── Budget alerts ─────────────────────────────────────────────────────────────
+
+BUDGET_TOTAL = "__total__"      # key of the overall monthly budget in budget_levels()
+BUDGET_WARN_RATIO = 0.8
+
+
+def _budget_level(spent: float, budget: float) -> int:
+    """0 = under 80% of the budget, 1 = 80% or more, 2 = at or over 100%."""
+    if budget <= 0:
+        return 0
+    ratio = spent / budget
+    return 2 if ratio >= 1 else 1 if ratio >= BUDGET_WARN_RATIO else 0
+
+
+def budget_levels(today=None) -> dict:
+    """
+    {name: (spent, budget, level)} for this calendar month, for the overall
+    monthly budget (key BUDGET_TOTAL) and every category that has a budget.
+    Budgets that are not set are left out. See _budget_level for the levels.
+    """
+    month = (today or datetime.now()).strftime("%Y-%m")
+    goals = get_goals()
+    by_category: dict = {}
+    total = 0.0
+    for expense in load_data().get("expenses", []):
+        amount = expense.get("amount")
+        if (not str(expense.get("date", "")).startswith(month)
+                or isinstance(amount, bool) or not isinstance(amount, (int, float))
+                or not math.isfinite(amount)):
+            continue
+        total += amount
+        category = expense.get("category", PROTECTED_CATEGORY)
+        by_category[category] = by_category.get(category, 0.0) + amount
+
+    levels = {}
+    overall = goals.get("monthly_expense_budget") or 0
+    if isinstance(overall, (int, float)) and overall > 0:
+        levels[BUDGET_TOTAL] = (total, float(overall), _budget_level(total, overall))
+    for category, budget in goals.get("category_budgets", {}).items():
+        if isinstance(budget, (int, float)) and budget > 0:
+            spent = by_category.get(category, 0.0)
+            levels[category] = (spent, float(budget), _budget_level(spent, budget))
+    return levels
+
+
+def budget_alerts(before: dict, after: dict, symbol: str = "") -> list[str]:
+    """
+    Messages for every budget that crossed 80% or 100% between two
+    budget_levels() snapshots (take one before saving an expense, one after).
+    A budget that was already over is not reported again.
+    """
+    messages = []
+    for name, (spent, budget, level) in after.items():
+        was = before.get(name, (0, budget, 0))[2]
+        if level <= was:
+            continue
+        label = "Monthly budget" if name == BUDGET_TOTAL else f"{name} budget"
+        figures = f"{format_money(spent, symbol)} of {format_money(budget, symbol)}"
+        if level == 2:
+            messages.append(f"{label} reached: {figures}.")
+        else:
+            messages.append(f"{label} is at {round(spent / budget * 100)}%: {figures}.")
+    return messages
 
 
 # ── Pomodoro-notes helpers ────────────────────────────────────────────────────
